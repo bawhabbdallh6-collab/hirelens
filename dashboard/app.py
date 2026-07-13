@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import config  # noqa: E402
 import extract_text  # noqa: E402
 import file_security  # noqa: E402
+import job_validation  # noqa: E402
 import safe_log  # noqa: E402
 import storage  # noqa: E402
 
@@ -633,6 +634,172 @@ def page_overview():
         empty_state("mail", "لا توجد رسائل بعد", "شغّل الـ pipeline لسحب السير من Gmail")
 
 
+def _form_number(value, default=None):
+    """Convert a stored numeric value to a Streamlit-safe int/float default."""
+    if value is None or value == "":
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return int(number) if number.is_integer() else number
+
+
+def _number_field(area, label: str, value, *, key: str, minimum: int,
+                  maximum: int, step: int, optional: bool = False,
+                  placeholder: str | None = None):
+    """Render an integer-like number input while preserving legacy decimals."""
+    current = _form_number(value, None if optional else minimum)
+    uses_decimal = isinstance(current, float) and not current.is_integer()
+    if uses_decimal:
+        return area.number_input(
+            label,
+            min_value=float(minimum), max_value=float(maximum), value=current,
+            step=float(step), format="%.2f", key=key, placeholder=placeholder,
+        )
+    return area.number_input(
+        label,
+        min_value=minimum, max_value=maximum, value=current,
+        step=step, format="%d", key=key, placeholder=placeholder,
+    )
+
+
+def _render_job_form_fields(prefix: str, job: dict | None = None,
+                            requirements: list[dict] | None = None) -> dict:
+    """Render the shared add/edit job fields with namespaced widget keys."""
+    current = job or {}
+    is_edit = job is not None
+    requirement_text = job_validation.requirements_to_form_input(requirements)
+    specializations = list(config.SPECIALIZATIONS)
+    current_specialization = str(current.get("required_specialization") or "")
+    if current_specialization and current_specialization not in specializations:
+        specializations.append(current_specialization)
+    specialization_index = (specializations.index(current_specialization)
+                            if current_specialization in specializations else 0)
+    statuses = list(JOB_STATUS_AR.keys())
+    current_status = current.get("status") or "open"
+    status_index = statuses.index(current_status) if current_status in statuses else 0
+
+    with st.container(border=True, key=f"form_section_{prefix}_job_info"):
+        st.markdown('<div class="tf-form-card-title">معلومات الوظيفة</div>',
+                    unsafe_allow_html=True)
+        c1, c2 = st.columns(2, gap="large")
+        title = c1.text_input(
+            "المسمى الوظيفي *", value=str(current.get("job_title") or ""),
+            placeholder="مثال: مهندس ميكانيكي", key=f"{prefix}_job_title")
+        spec = c2.selectbox(
+            "التخصص المطلوب *", specializations, index=specialization_index,
+            format_func=spec_ar, key=f"{prefix}_required_specialization")
+        c1, c2, c3 = st.columns(3, gap="large")
+        location = c1.text_input(
+            "المدينة", value=str(current.get("location") or ""),
+            placeholder="مثال: الرياض", key=f"{prefix}_location")
+        dept = c2.text_input(
+            "القسم", value=str(current.get("department") or ""),
+            placeholder="مثال: الصيانة", key=f"{prefix}_department")
+        status = c3.selectbox(
+            "حالة الوظيفة", statuses, index=status_index,
+            format_func=lambda value: JOB_STATUS_AR.get(value, value),
+            help="المغلقة أو الموقوفة لا تدخل في مطابقة المرشحين الجدد",
+            key=f"{prefix}_status")
+
+    st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
+    with st.container(border=True, key=f"form_section_{prefix}_candidate_requirements"):
+        st.markdown('<div class="tf-form-card-title">متطلبات المرشح</div>',
+                    unsafe_allow_html=True)
+        min_col, max_col = st.columns(2, gap="large")
+        min_years = _number_field(
+            min_col, "الحد الأدنى لسنوات الخبرة",
+            current.get("minimum_years_experience", 0),
+            key=f"{prefix}_minimum_years_experience",
+            minimum=0, maximum=40, step=1)
+        min_col.caption("مثال: 5 يعني قبول المرشحين من 5 سنوات خبرة فأكثر.")
+        max_years = _number_field(
+            max_col, "الحد الأعلى لسنوات الخبرة - اختياري",
+            current.get("maximum_years_experience"),
+            key=f"{prefix}_maximum_years_experience",
+            minimum=0, maximum=40, step=1, optional=True,
+            placeholder="بدون حد أعلى")
+
+        req_skills = st.text_area(
+            "المهارات المطلوبة *", value=requirement_text["required_skills"],
+            placeholder="مثال: Excel, إعداد الميزانيات, التقارير",
+            help="اكتب المهارات مفصولة بفاصلة", key=f"{prefix}_required_skills")
+        c1, c2 = st.columns(2, gap="large")
+        certs = c1.text_area(
+            "الشهادات", value=requirement_text["certifications"],
+            placeholder="مثال: SOCPA, PMP, هيئة المهندسين",
+            help="اكتب الشهادات مفصولة بفاصلة", key=f"{prefix}_certifications")
+        langs = c2.text_area(
+            "اللغات", value=requirement_text["languages"],
+            placeholder="مثال: Arabic: fluent, English: intermediate",
+            help="اكتب اللغة والمستوى، مفصولين بفاصلة", key=f"{prefix}_languages")
+
+        st.markdown('<div class="tf-form-hint">متطلبات إضافية اختيارية</div>',
+                    unsafe_allow_html=True)
+        c1, c2 = st.columns(2, gap="large")
+        pref_skills = c1.text_area(
+            "المهارات المفضلة", value=requirement_text["preferred_skills"],
+            placeholder="مثال: Power BI, SAP, القيادة",
+            help="مهارات اختيارية تمنح المرشح أفضلية", key=f"{prefix}_preferred_skills")
+        must = c2.text_area(
+            "الشروط الإلزامية", value=requirement_text["must_have"],
+            placeholder="مثال: خبرة في المقاولات, الإقامة في الرياض",
+            help="عدم تحقق شرط إلزامي يخفض تقييم المرشح — افصل الشروط بفاصلة",
+            key=f"{prefix}_must_have")
+
+    st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
+    with st.container(border=True, key=f"form_section_{prefix}_salary_notes"):
+        st.markdown('<div class="tf-form-card-title">الراتب والملاحظات</div>',
+                    unsafe_allow_html=True)
+        c1, c2 = st.columns(2, gap="large")
+        salary_default_min = current.get("salary_min") if is_edit else 0
+        salary_default_max = current.get("salary_max") if is_edit else 0
+        sal_min = _number_field(
+            c1, "الراتب من (ر.س)", salary_default_min,
+            key=f"{prefix}_salary_min", minimum=0, maximum=100000, step=500,
+            optional=is_edit, placeholder="غير محدد")
+        sal_max = _number_field(
+            c2, "الراتب إلى (ر.س)", salary_default_max,
+            key=f"{prefix}_salary_max", minimum=0, maximum=100000, step=500,
+            optional=is_edit, placeholder="غير محدد")
+        description = st.text_area(
+            "ملاحظات داخلية أو تفاصيل إضافية",
+            value=str(current.get("description") or ""),
+            placeholder="اكتب تفاصيل الوظيفة أو أي ملاحظات إضافية هنا...",
+            key=f"{prefix}_description")
+
+    return {
+        "job_title": title,
+        "department": dept,
+        "required_specialization": spec,
+        "minimum_years_experience": min_years,
+        "maximum_years_experience": max_years,
+        "location": location,
+        "salary_min": sal_min,
+        "salary_max": sal_max,
+        "status": status,
+        "description": description,
+        "required_skills": req_skills,
+        "preferred_skills": pref_skills,
+        "certifications": certs,
+        "languages": langs,
+        "must_have": must,
+    }
+
+
+def _clear_job_edit_state(job_id: str | None = None) -> None:
+    if job_id:
+        prefix = f"edit_job_{job_id}_"
+        for key in [key for key in st.session_state if str(key).startswith(prefix)]:
+            del st.session_state[key]
+    st.session_state.pop("editing_job_id", None)
+
+
+def _clear_job_excel(job_id: str) -> None:
+    st.session_state.pop(f"xlsx_{job_id}", None)
+
+
 def page_jobs():
     db = _db()
     page_head("الوظائف", "إدارة الوظائف المفتوحة ومتابعة مرشحيها")
@@ -644,72 +811,22 @@ def page_jobs():
 
     with st.expander("إضافة وظيفة جديدة", expanded=False):
         with st.form("add_job"):
-            # --- 1) معلومات الوظيفة ---
-            with st.container(border=True, key="form_section_job_info"):
-                st.markdown('<div class="tf-form-card-title">معلومات الوظيفة</div>',
-                            unsafe_allow_html=True)
-                c1, c2 = st.columns(2, gap="large")
-                title = c1.text_input("المسمى الوظيفي *", placeholder="مثال: مهندس ميكانيكي")
-                spec = c2.selectbox("التخصص المطلوب *", config.SPECIALIZATIONS,
-                                    format_func=spec_ar)
-                c1, c2, c3 = st.columns(3, gap="large")
-                location = c1.text_input("المدينة", placeholder="مثال: الرياض")
-                dept = c2.text_input("القسم", placeholder="مثال: الصيانة")
-                status_new = c3.selectbox(
-                    "حالة الوظيفة", ["open", "paused", "closed"],
-                    format_func=lambda s: JOB_STATUS_AR.get(s, s),
-                    help="المغلقة أو الموقوفة لا تدخل في مطابقة المرشحين الجدد")
-
-            st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
-
-            # --- 2) متطلبات المرشح ---
-            with st.container(border=True, key="form_section_candidate_requirements"):
-                st.markdown('<div class="tf-form-card-title">متطلبات المرشح</div>',
-                            unsafe_allow_html=True)
-                min_col, max_col = st.columns(2, gap="large")
-                min_years = min_col.number_input(
-                    "الحد الأدنى لسنوات الخبرة",
-                    min_value=0, max_value=40, value=0, step=1, format="%d",
-                    key="job_min_years")
-                min_col.caption("مثال: 5 يعني قبول المرشحين من 5 سنوات خبرة فأكثر.")
-                max_years = max_col.number_input(
-                    "الحد الأعلى لسنوات الخبرة - اختياري",
-                    min_value=0, max_value=40, value=None, step=1, format="%d",
-                    placeholder="بدون حد أعلى", key="job_max_years")
-
-                req_skills = st.text_area(
-                    "المهارات المطلوبة *", placeholder="مثال: Excel, إعداد الميزانيات, التقارير",
-                    help="اكتب المهارات مفصولة بفاصلة")
-                c1, c2 = st.columns(2, gap="large")
-                certs = c1.text_area(
-                    "الشهادات", placeholder="مثال: SOCPA, PMP, هيئة المهندسين",
-                    help="اكتب الشهادات مفصولة بفاصلة")
-                langs = c2.text_area(
-                    "اللغات", placeholder="مثال: Arabic: fluent, English: intermediate",
-                    help="اكتب اللغة والمستوى، مفصولين بفاصلة")
-
-                st.markdown('<div class="tf-form-hint">متطلبات إضافية اختيارية</div>',
-                            unsafe_allow_html=True)
-                c1, c2 = st.columns(2, gap="large")
-                pref_skills = c1.text_area(
-                    "المهارات المفضلة", placeholder="مثال: Power BI, SAP, القيادة",
-                    help="مهارات اختيارية تمنح المرشح أفضلية")
-                must = c2.text_area(
-                    "الشروط الإلزامية", placeholder="مثال: خبرة في المقاولات, الإقامة في الرياض",
-                    help="عدم تحقق شرط إلزامي يخفض تقييم المرشح — افصل الشروط بفاصلة")
-
-            st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
-
-            # --- 3) الراتب والملاحظات ---
-            with st.container(border=True, key="form_section_salary_notes"):
-                st.markdown('<div class="tf-form-card-title">الراتب والملاحظات</div>',
-                            unsafe_allow_html=True)
-                c1, c2 = st.columns(2, gap="large")
-                sal_min = c1.number_input("الراتب من (ر.س)", 0, 100000, 0, step=500)
-                sal_max = c2.number_input("الراتب إلى (ر.س)", 0, 100000, 0, step=500)
-                description = st.text_area(
-                    "ملاحظات داخلية أو تفاصيل إضافية",
-                    placeholder="اكتب تفاصيل الوظيفة أو أي ملاحظات إضافية هنا...")
+            fields = _render_job_form_fields("add_job")
+            title = fields["job_title"]
+            spec = fields["required_specialization"]
+            location = fields["location"]
+            dept = fields["department"]
+            status_new = fields["status"]
+            min_years = fields["minimum_years_experience"]
+            max_years = fields["maximum_years_experience"]
+            req_skills = fields["required_skills"]
+            pref_skills = fields["preferred_skills"]
+            certs = fields["certifications"]
+            langs = fields["languages"]
+            must = fields["must_have"]
+            sal_min = fields["salary_min"]
+            sal_max = fields["salary_max"]
+            description = fields["description"]
 
             st.markdown('<div class="tf-gap-sm"></div>', unsafe_allow_html=True)
             submitted = st.form_submit_button("إضافة الوظيفة", type="primary",
@@ -799,6 +916,11 @@ def page_job_details():
     if not jobs:
         empty_state("work_off", "لا توجد وظائف بعد", "أضف وظيفة أولًا من صفحة الوظائف")
         return
+    job_ids = {j["id"] for j in jobs}
+    editing_job_id = st.session_state.get("editing_job_id")
+    if editing_job_id and editing_job_id not in job_ids:
+        _clear_job_edit_state(editing_job_id)
+        editing_job_id = None
     options = {f"{j['job_title']} — {JOB_STATUS_AR.get(j['status'], j['status'])}": j["id"]
                for j in jobs}
     default_idx = 0
@@ -807,10 +929,28 @@ def page_job_details():
         if st.session_state["selected_job"] in ids:
             default_idx = ids.index(st.session_state["selected_job"])
     st.markdown('<div class="tf-gap-lg"></div>', unsafe_allow_html=True)
-    sel = st.selectbox("اختر الوظيفة", list(options.keys()), index=default_idx)
+    sel = st.selectbox(
+        "اختر الوظيفة", list(options.keys()), index=default_idx,
+        disabled=bool(editing_job_id),
+        help="ألغِ أو احفظ نموذج التعديل قبل الانتقال إلى وظيفة أخرى."
+        if editing_job_id else None)
     job_id = options[sel]
     job = next(j for j in jobs if j["id"] == job_id)
+    st.session_state["selected_job"] = job_id
     job_status = job.get("status") or "open"
+    if st.session_state.pop("reset_job_status_widget", None) == job_id:
+        st.session_state.pop(f"jobstatus_{job_id}", None)
+    editing = editing_job_id == job_id
+    reqs = _timed_call(
+        "fetch_job_requirements", lambda: fetch_job_requirements_cached(job_id))
+
+    flash = st.session_state.pop("job_update_flash", None)
+    if flash and flash.get("job_id") == job_id:
+        for kind, text in flash.get("messages", []):
+            if kind == "warning":
+                st.warning(text)
+            else:
+                st.success(text)
 
     # ---- بطاقة معلومات الوظيفة + التحكم بالحالة ----
     st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
@@ -831,36 +971,164 @@ def page_job_details():
                                   index=list(JOB_STATUS_AR.keys()).index(job_status),
                                   format_func=lambda s: JOB_STATUS_AR.get(s, s),
                                   key=f"jobstatus_{job_id}",
+                                  disabled=editing,
                                   help="إغلاق الوظيفة يوقف مطابقة أي مرشحين جدد عليها (لن يُستهلك رصيد الذكاء الاصطناعي).")
-            if new_js != job_status:
-                storage.set_job_status(job_id, new_js)
-                if new_js == "closed":
-                    st.success("تم إغلاق الوظيفة، ولن يتم مطابقة مرشحين جدد عليها.")
-                elif new_js == "open" and job_status == "closed":
-                    st.success("تمت إعادة فتح الوظيفة، وستُطابق المرشحون الجدد عليها.")
-                invalidate_data_caches()
-                st.rerun()
-            if job_status == "closed":
-                if st.button("↩️ إعادة فتح الوظيفة", key=f"reopen_{job_id}", use_container_width=True):
-                    storage.set_job_status(job_id, "open")
+            if new_js != job_status and not editing:
+                status_result = storage.update_job(job_id, {"status": new_js})
+                if status_result.get("ok"):
+                    _clear_job_excel(job_id)
+                    message = "تم تحديث حالة الوظيفة."
+                    if new_js == "closed":
+                        message = "تم إغلاق الوظيفة، ولن يتم مطابقة مرشحين جدد عليها."
+                    elif new_js == "open" and job_status == "closed":
+                        message = "تمت إعادة فتح الوظيفة، ويمكن إعادة مطابقة المرشحين عليها."
+                    st.session_state["job_update_flash"] = {
+                        "job_id": job_id, "messages": [("success", message)]}
                     invalidate_data_caches()
                     st.rerun()
-            if job_status == "open":
+                else:
+                    st.session_state["reset_job_status_widget"] = job_id
+                    st.session_state["job_update_flash"] = {
+                        "job_id": job_id,
+                        "messages": [("warning", "تعذر تحديث حالة الوظيفة بأمان [JOB_UPDATE_FAILED].")],
+                    }
+                    st.rerun()
+
+            if st.button("✏️ تعديل الوظيفة", key=f"edit_job_button_{job_id}",
+                         use_container_width=True, disabled=editing):
+                previous_edit = st.session_state.get("editing_job_id")
+                if previous_edit:
+                    _clear_job_edit_state(previous_edit)
+                st.session_state["editing_job_id"] = job_id
+                st.rerun()
+
+            if job_status == "closed" and not editing:
+                if st.button("↩️ إعادة فتح الوظيفة", key=f"reopen_{job_id}", use_container_width=True):
+                    reopen_result = storage.update_job(job_id, {"status": "open"})
+                    if reopen_result.get("ok"):
+                        st.session_state["reset_job_status_widget"] = job_id
+                        _clear_job_excel(job_id)
+                        invalidate_data_caches()
+                        st.rerun()
+                    st.error("تعذر إعادة فتح الوظيفة بأمان [JOB_UPDATE_FAILED].")
+            if job_status == "open" and not editing:
                 if st.button("🔁 مطابقة المرشحين الحاليين مع هذه الوظيفة",
                              key=f"rematch_{job_id}", use_container_width=True,
                              help="يعيد حساب التوافق لكل المرشحين المحفوظين مع هذه الوظيفة — "
                                   "بدون أي استهلاك للذكاء الاصطناعي."):
-                    with st.spinner("جاري مطابقة المرشحين الحاليين..."):
-                        rm = storage.rematch_existing_candidates_for_job(job_id)
-                    st.session_state["rematch_msg"] = (
-                        f"تمت مطابقة المرشحين الحاليين مع الوظيفة. "
-                        f"({rm['matched']} مرشح — {rm['strong']} ترشيح قوي)")
-                    invalidate_data_caches()
-                    st.rerun()
+                    try:
+                        with st.spinner("جاري مطابقة المرشحين الحاليين..."):
+                            rm = storage.rematch_existing_candidates_for_job(job_id)
+                    except Exception:
+                        st.warning("تعذرت إعادة المطابقة [JOB_REMATCH_ERROR]. يمكنك المحاولة لاحقًا.")
+                    else:
+                        if rm.get("status") == "ok":
+                            st.session_state["rematch_msg"] = (
+                                f"تمت مطابقة المرشحين الحاليين مع الوظيفة. "
+                                f"({rm['matched']} مرشح — {rm['strong']} ترشيح قوي)")
+                            _clear_job_excel(job_id)
+                            invalidate_data_caches()
+                            st.rerun()
+                        else:
+                            st.warning("تعذرت إعادة المطابقة [JOB_REMATCH_NOT_AVAILABLE].")
 
     rmsg = st.session_state.pop("rematch_msg", None)
     if rmsg:
         st.success(rmsg)
+
+    if editing:
+        with st.expander("تعديل الوظيفة", expanded=True):
+            with st.form(f"edit_job_form_{job_id}"):
+                edit_fields = _render_job_form_fields(
+                    f"edit_job_{job_id}", job=job, requirements=reqs)
+                rematch_requested = st.checkbox(
+                    "إعادة مطابقة المرشحين بعد حفظ التعديلات",
+                    value=True,
+                    help="لن تعمل إعادة المطابقة إلا إذا كانت الوظيفة مفتوحة وتغيّر حقل يقرأه matcher. "
+                         "لا تستخدم Gemini ولا تعيد تحليل ملفات السيرة.",
+                    key=f"edit_job_{job_id}_rematch")
+                st.markdown('<div class="tf-gap-sm"></div>', unsafe_allow_html=True)
+                save_col, cancel_col = st.columns(2, gap="large")
+                save_edit = save_col.form_submit_button(
+                    "حفظ التعديلات", type="primary", use_container_width=True)
+                cancel_edit = cancel_col.form_submit_button(
+                    "إلغاء", use_container_width=True)
+
+            if cancel_edit:
+                _clear_job_edit_state(job_id)
+                st.rerun()
+
+            if save_edit:
+                normalized = job_validation.normalize_job_update_input(edit_fields)
+                validation = job_validation.validate_job_update(normalized)
+                if not validation["ok"]:
+                    for error in validation["errors"]:
+                        st.error(error["message"])
+                else:
+                    job_changes = job_validation.changed_job_fields(job, normalized["job"])
+                    requirements_changed = job_validation.requirements_need_storage_update(
+                        reqs, normalized["requirements"])
+                    if not job_changes and not requirements_changed:
+                        st.info("لا توجد تغييرات جديدة للحفظ.")
+                    else:
+                        new_job = {**job, **normalized["job"]}
+                        needs_rematch = job_validation.job_update_requires_rematch(
+                            job, new_job, reqs, normalized["requirements"])
+                        update_result = storage.update_job_with_requirements(
+                            job_id,
+                            job_changes,
+                            normalized["requirements"] if requirements_changed else None,
+                        )
+                        if update_result.get("ok"):
+                            messages = [("success", "تم حفظ تعديلات الوظيفة بنجاح.")]
+                            if "status" in job_changes:
+                                st.session_state["reset_job_status_widget"] = job_id
+                            _clear_job_excel(job_id)
+                            if rematch_requested and needs_rematch:
+                                try:
+                                    with st.spinner("جاري إعادة مطابقة المرشحين الحاليين..."):
+                                        rematch_result = storage.rematch_existing_candidates_for_job(job_id)
+                                except Exception:
+                                    messages.append((
+                                        "warning",
+                                        "تم حفظ الوظيفة، لكن تعذرت إعادة المطابقة "
+                                        "[JOB_REMATCH_ERROR]. يمكنك إعادة المحاولة لاحقًا.",
+                                    ))
+                                else:
+                                    if rematch_result.get("status") == "ok":
+                                        messages.append((
+                                            "success",
+                                            f"تمت مراجعة وتحديث مطابقة {rematch_result.get('matched', 0)} "
+                                            f"مرشح ({rematch_result.get('strong', 0)} ترشيح قوي).",
+                                        ))
+                                    else:
+                                        messages.append((
+                                            "warning",
+                                            "تم حفظ الوظيفة، لكن لم تتوفر إعادة المطابقة "
+                                            "[JOB_REMATCH_NOT_AVAILABLE].",
+                                        ))
+                            invalidate_data_caches()
+                            _clear_job_edit_state(job_id)
+                            st.session_state["selected_job"] = job_id
+                            st.session_state["job_update_flash"] = {
+                                "job_id": job_id, "messages": messages}
+                            st.rerun()
+                        elif update_result.get("status") == "not_found":
+                            st.error("الوظيفة غير موجودة أو لم تعد متاحة للتعديل.")
+                            invalidate_data_caches()
+                        elif (update_result.get("error_code") == "JOB_UPDATE_PARTIAL_ERROR"
+                              and not update_result.get("rolled_back")):
+                            st.error(
+                                "تعذر إكمال تحديث الوظيفة بصورة متسقة "
+                                "[JOB_UPDATE_PARTIAL_ERROR]. قد يلزم فحص السجل بواسطة المسؤول قبل المحاولة مجددًا.")
+                        elif update_result.get("error_code") == "JOB_UPDATE_PARTIAL_ERROR":
+                            st.error(
+                                "تعذر إكمال الحفظ، وتمت استعادة القيم السابقة بأفضل تسلسل آمن "
+                                "[JOB_UPDATE_PARTIAL_ERROR].")
+                        elif update_result.get("status") == "validation_error":
+                            st.error("تعذر حفظ القيم لأنها لم تجتز التحقق الآمن.")
+                        else:
+                            st.error("تعذر حفظ تعديلات الوظيفة [JOB_UPDATE_DATABASE_ERROR].")
 
     if job_status != "open":
         st.info("ℹ️ هذه الوظيفة غير مفتوحة — لن تُحسب لها مطابقات جديدة. "
@@ -868,7 +1136,6 @@ def page_job_details():
 
     # ---- شروط الوظيفة كـ badges منظمة حسب النوع ----
     st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
-    reqs = _timed_call("fetch_job_requirements", lambda: fetch_job_requirements_cached(job_id))
     with st.expander("📋 شروط الوظيفة", expanded=True):
         if not reqs:
             st.caption("لا شروط مسجّلة لهذه الوظيفة.")

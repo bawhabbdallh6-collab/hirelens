@@ -5,10 +5,12 @@ import hashlib
 import re
 from datetime import datetime, timezone
 from typing import Optional
+from uuid import UUID
 
 from supabase import create_client, Client
 
 import config
+import job_validation
 import safe_log
 
 _client: Optional[Client] = None
@@ -166,6 +168,253 @@ def download_file(path: str) -> bytes:
 # ---------- الوظائف والمطابقات ----------
 def open_jobs() -> list[dict]:
     return db().table("jobs").select("*").eq("status", "open").execute().data
+
+
+def _job_update_failure(status: str, error_code: str, **details) -> dict:
+    result = {"ok": False, "status": status, "error_code": error_code}
+    result.update(details)
+    return result
+
+
+def _valid_job_id(job_id: str) -> bool:
+    try:
+        UUID(str(job_id))
+        return True
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def _load_job_for_update(job_id: str) -> dict:
+    try:
+        rows = (db().table("jobs").select("*")
+                .eq("id", job_id).limit(1).execute().data)
+    except Exception:
+        return _job_update_failure("database_error", "JOB_UPDATE_DATABASE_ERROR")
+    if not rows:
+        return _job_update_failure("not_found", "JOB_NOT_FOUND")
+    return {"ok": True, "status": "success", "job": rows[0]}
+
+
+def _prepare_job_update(existing: dict, updates: dict, *, allow_empty: bool = False) -> dict:
+    if not updates and allow_empty:
+        return {"ok": True, "status": "success", "updates": {}, "merged": dict(existing)}
+    column_check = job_validation.validate_job_update_columns(updates)
+    if not column_check["ok"]:
+        return _job_update_failure("validation_error", "JOB_UPDATE_VALIDATION_ERROR")
+
+    merged = dict(existing)
+    merged.update(updates)
+    validation = job_validation.validate_job_update({
+        "job": merged,
+        "requirements": [],
+        "unknown_fields": (),
+    })
+    if not validation["ok"]:
+        return _job_update_failure("validation_error", "JOB_UPDATE_VALIDATION_ERROR")
+    return {"ok": True, "status": "success", "updates": dict(updates), "merged": merged}
+
+
+def _write_job_update(job_id: str, updates: dict) -> dict:
+    payload = dict(updates)
+    if "status" in payload:
+        payload["closed_at"] = (
+            datetime.now(timezone.utc).isoformat() if payload["status"] == "closed" else None
+        )
+    try:
+        result = db().table("jobs").update(payload).eq("id", job_id).execute()
+    except Exception:
+        return _job_update_failure("database_error", "JOB_UPDATE_DATABASE_ERROR")
+    if not result.data:
+        return _job_update_failure("not_found", "JOB_NOT_FOUND")
+    return {"ok": True, "status": "success", "job": result.data[0]}
+
+
+def update_job(job_id: str, updates: dict) -> dict:
+    """Safely update allowlisted job columns and return a structured result.
+
+    The caller never receives a raw Supabase response or exception. Cross-field
+    validation is performed against the current database row before writing.
+    """
+    if not _valid_job_id(job_id):
+        return _job_update_failure("validation_error", "JOB_ID_INVALID")
+    current = _load_job_for_update(job_id)
+    if not current["ok"]:
+        return current
+    prepared = _prepare_job_update(current["job"], updates)
+    if not prepared["ok"]:
+        return prepared
+    return _write_job_update(job_id, prepared["updates"])
+
+
+def _normalize_requirement_rows(requirements: list[dict]) -> list[dict]:
+    normalized: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+    for row in requirements:
+        requirement_type = row["type"]
+        value = str(row["value"]).strip()
+        level = str(row.get("level") or "").strip() or None
+        if requirement_type != "language":
+            level = None
+        key = (requirement_type, value.casefold(), (level or "").casefold())
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append({"type": requirement_type, "value": value, "level": level})
+    return normalized
+
+
+def _managed_requirements(job_id: str) -> dict:
+    try:
+        rows = (db().table("job_requirements").select("type,value,level")
+                .eq("job_id", job_id)
+                .in_("type", sorted(job_validation.EDITABLE_REQUIREMENT_TYPES))
+                .execute().data)
+    except Exception:
+        return _job_update_failure("database_error", "JOB_REQUIREMENTS_READ_ERROR")
+    return {"ok": True, "status": "success", "requirements": rows}
+
+
+def _replace_managed_requirements(job_id: str, requirements: list[dict],
+                                  old_requirements: list[dict]) -> dict:
+    """Replace form-managed requirements with best-effort compensation.
+
+    Supabase REST cannot make this delete+insert sequence a real transaction.
+    If insertion fails after deletion, the previous rows are restored when
+    possible and the structured result reports whether compensation succeeded.
+    Requirements of types not managed by the form (for example nice_to_have)
+    are deliberately preserved.
+    """
+    requirement_types = sorted(job_validation.EDITABLE_REQUIREMENT_TYPES)
+    deleted = False
+    try:
+        (db().table("job_requirements").delete().eq("job_id", job_id)
+         .in_("type", requirement_types).execute())
+        deleted = True
+        if requirements:
+            payload = [{**row, "job_id": job_id} for row in requirements]
+            db().table("job_requirements").insert(payload).execute()
+    except Exception:
+        # If delete raised before the client confirmed it, the server outcome is
+        # ambiguous; do not claim that the previous rows are certainly intact.
+        restored = False
+        if deleted:
+            try:
+                (db().table("job_requirements").delete().eq("job_id", job_id)
+                 .in_("type", requirement_types).execute())
+                if old_requirements:
+                    old_payload = [{
+                        "job_id": job_id,
+                        "type": row["type"],
+                        "value": row["value"],
+                        "level": row.get("level"),
+                    } for row in old_requirements]
+                    db().table("job_requirements").insert(old_payload).execute()
+                restored = True
+            except Exception:
+                restored = False
+        return _job_update_failure(
+            "database_error",
+            "JOB_REQUIREMENTS_UPDATE_ERROR",
+            restored=restored,
+        )
+    return {
+        "ok": True,
+        "status": "success",
+        "requirements_count": len(requirements),
+    }
+
+
+def replace_job_requirements(job_id: str, requirements: list[dict]) -> dict:
+    """Safely replace only the requirement types exposed by the job form."""
+    if not _valid_job_id(job_id):
+        return _job_update_failure("validation_error", "JOB_ID_INVALID")
+    validation = job_validation.validate_job_requirements(requirements)
+    if not validation["ok"]:
+        return _job_update_failure("validation_error", "JOB_REQUIREMENTS_VALIDATION_ERROR")
+    current_job = _load_job_for_update(job_id)
+    if not current_job["ok"]:
+        return current_job
+    old = _managed_requirements(job_id)
+    if not old["ok"]:
+        return old
+    normalized = _normalize_requirement_rows(requirements)
+    return _replace_managed_requirements(job_id, normalized, old["requirements"])
+
+
+def update_job_with_requirements(job_id: str, updates: dict,
+                                 requirements: list[dict] | None = None) -> dict:
+    """Update a job and optionally replace its editable requirements.
+
+    ``requirements=None`` means leave requirements untouched; ``[]`` means
+    clear the editable requirement types. There is no real multi-table
+    transaction through the current REST client, so this function validates
+    and snapshots everything first, writes the job, and compensates both the
+    requirements and job row if the second write fails. ``rolled_back`` makes
+    any residual partial-update risk explicit instead of claiming atomicity.
+    """
+    if not _valid_job_id(job_id):
+        return _job_update_failure("validation_error", "JOB_ID_INVALID")
+    if requirements is None and not updates:
+        return _job_update_failure("validation_error", "JOB_UPDATE_VALIDATION_ERROR")
+
+    current = _load_job_for_update(job_id)
+    if not current["ok"]:
+        return current
+    prepared = _prepare_job_update(current["job"], updates, allow_empty=requirements is not None)
+    if not prepared["ok"]:
+        return prepared
+
+    old_requirements: list[dict] = []
+    normalized_requirements: list[dict] | None = None
+    if requirements is not None:
+        validation = job_validation.validate_job_requirements(requirements)
+        if not validation["ok"]:
+            return _job_update_failure("validation_error", "JOB_REQUIREMENTS_VALIDATION_ERROR")
+        old = _managed_requirements(job_id)
+        if not old["ok"]:
+            return old
+        old_requirements = old["requirements"]
+        normalized_requirements = _normalize_requirement_rows(requirements)
+
+    job_result = ({"ok": True, "status": "success", "job": current["job"]}
+                  if not updates else _write_job_update(job_id, prepared["updates"]))
+    if not job_result["ok"]:
+        return job_result
+
+    if normalized_requirements is None:
+        return job_result
+
+    requirement_result = _replace_managed_requirements(
+        job_id, normalized_requirements, old_requirements)
+    if requirement_result["ok"]:
+        return {
+            "ok": True,
+            "status": "success",
+            "job": job_result["job"],
+            "requirements_count": requirement_result["requirements_count"],
+        }
+
+    job_rolled_back = not updates
+    if updates:
+        rollback_payload = {
+            field: current["job"].get(field)
+            for field in updates
+            if field in current["job"]
+        }
+        if "status" in updates:
+            rollback_payload["closed_at"] = current["job"].get("closed_at")
+        try:
+            rollback = (db().table("jobs").update(rollback_payload)
+                        .eq("id", job_id).execute())
+            job_rolled_back = bool(rollback.data)
+        except Exception:
+            job_rolled_back = False
+    requirements_rolled_back = bool(requirement_result.get("restored"))
+    return _job_update_failure(
+        "database_error",
+        "JOB_UPDATE_PARTIAL_ERROR",
+        rolled_back=job_rolled_back and requirements_rolled_back,
+    )
 
 
 def set_job_status(job_id: str, status: str) -> None:
