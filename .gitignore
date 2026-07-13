@@ -28,3 +28,5 @@ exports/
 uploads/
 *.pdf
 *.docx
+
+venv_broken/
