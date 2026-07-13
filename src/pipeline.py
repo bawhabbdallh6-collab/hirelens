@@ -23,6 +23,7 @@ import matcher
 import safe_log
 import storage
 from gmail_client import GmailClient
+from ingestion_lock import ingestion_lock
 
 
 def _timed(fn, *args, **kwargs):
@@ -455,12 +456,19 @@ def main() -> None:
     config.check_required("SUPABASE_URL", "SUPABASE_SERVICE_KEY")
     config.require_ai_key()  # يتحقق من مفتاح المزوّد المختار (gemini أو anthropic)
 
+    # قفل ingestion المشترك (المستدعي الخارجي هو المالك — run_once لا يأخذه بنفسه):
+    # يمنع التشغيل اليدوي أثناء دورة watcher أو سحب من الداشبورد، والعكس.
     if args.loop:
         interval = max(1.0, config.POLL_INTERVAL_MINUTES) * 60
         print(f"♻️ وضع التشغيل المستمر (كل {config.POLL_INTERVAL_MINUTES} دقيقة) — Ctrl+C للإيقاف")
         while True:
             try:
-                run_once()
+                # القفل يُحتجز أثناء الدورة فقط — يُحرَّر قبل الانتظار
+                with ingestion_lock() as acquired:
+                    if not acquired:
+                        print("Ingestion already running; cycle skipped")
+                    else:
+                        run_once()
             except KeyboardInterrupt:
                 raise
             except Exception as e:
@@ -471,7 +479,12 @@ def main() -> None:
                 print("\n👋 تم الإيقاف.")
                 break
     else:
-        run_once()
+        with ingestion_lock() as acquired:
+            if not acquired:
+                # عملية سحب أخرى تعمل (watcher/داشبورد) — خروج نظيف بلا Gmail/Gemini/كتابة
+                print("Ingestion already running")
+                return
+            run_once()
 
 
 if __name__ == "__main__":

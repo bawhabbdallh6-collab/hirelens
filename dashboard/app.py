@@ -579,18 +579,27 @@ def page_overview():
                    f"تُجوهل {skipped} · فشل {s['failed']} — في {s['elapsed_sec']} ثانية")
     pull_col, _ = st.columns([1.4, 2.6])
     if pull_col.button("📥 سحب السير من الإيميل الآن", use_container_width=True, key="pull_now"):
-        with st.status("جاري سحب السير من Gmail ومعالجتها...", expanded=False) as sbox:
-            try:
-                import pipeline
-                st.session_state["pull_summary"] = pipeline.run_once()
-                sbox.update(label="اكتمل السحب", state="complete")
-            except Exception as e:
-                sbox.update(label="فشل السحب", state="error")
-                st.error(f"تعذّر السحب [{safe_log.safe_error(e)}] — راجع سجل النظام.\n\n"
-                        "يمكنك التشغيل يدويًا من الترمنال: python src/pipeline.py")
-                st.stop()
-        invalidate_data_caches()
-        st.rerun()  # لتحديث الإحصائيات والجدول بالأرقام الجديدة
+        from ingestion_lock import ingestion_lock
+        pull_ok = False
+        # القرار من محاولة acquire نفسها (لا فحص is_running منفصل — تفادي race).
+        # القفل مشترك مع watcher وpipeline اليدوي، ويُحرَّر في finally مهما حدث.
+        with ingestion_lock() as acquired:
+            if not acquired:
+                st.warning("توجد عملية سحب تعمل حاليًا. انتظر حتى تنتهي ثم حاول مجددًا.")
+            else:
+                with st.status("جاري سحب السير من Gmail ومعالجتها...", expanded=False) as sbox:
+                    try:
+                        import pipeline
+                        st.session_state["pull_summary"] = pipeline.run_once()
+                        sbox.update(label="اكتمل السحب", state="complete")
+                        pull_ok = True
+                    except Exception as e:
+                        sbox.update(label="فشل السحب", state="error")
+                        st.error(f"تعذّر السحب [{safe_log.safe_error(e)}] — راجع سجل النظام.\n\n"
+                                 "يمكنك التشغيل يدويًا من الترمنال: python src/pipeline.py")
+        if pull_ok:  # بعد تحرير القفل — مسح الكاش وrerun عند النجاح فقط
+            invalidate_data_caches()
+            st.rerun()  # لتحديث الإحصائيات والجدول بالأرقام الجديدة
 
     st.markdown('<div class="tf-gap-sm"></div>', unsafe_allow_html=True)
     ov = _timed_call("fetch_overview_data", fetch_overview_data)

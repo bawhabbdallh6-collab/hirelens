@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-import os
 import sys
 import time
 from datetime import datetime
@@ -26,73 +25,14 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 import config  # noqa: E402
 import pipeline  # noqa: E402
 import safe_log  # noqa: E402
+from ingestion_lock import FileLock, WATCHER_LOCK_PATH, ingestion_lock  # noqa: E402
 
-
-class _WatcherLock:
-    """Cross-platform OS lock; a stale file alone never blocks a new watcher."""
-
-    def __init__(self, path: Path):
-        self.path = path
-        self._handle = None
-
-    def acquire(self) -> str:
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            handle = self.path.open("a+b", buffering=0)
-            handle.seek(0, 2)
-            if handle.tell() == 0:
-                handle.write(b"\0")
-            handle.seek(0)
-        except OSError:
-            return "error"
-
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            handle.close()
-            return "running"
-
-        self._handle = handle
-        try:
-            handle.seek(0)
-            handle.truncate()
-            handle.write(f"{os.getpid()}\n".encode("ascii"))
-            handle.flush()
-        except OSError:
-            self.release()
-            return "error"
-        return "acquired"
-
-    def release(self) -> None:
-        handle = self._handle
-        if handle is None:
-            return
-        self._handle = None
-        try:
-            handle.seek(0)
-            handle.truncate(0)
-            handle.write(b"\0")
-            handle.flush()
-            handle.seek(0)
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
-        finally:
-            handle.close()
-        try:
-            self.path.unlink(missing_ok=True)
-        except OSError:
-            pass
+# قفلان مختلفان بغرضين مختلفين:
+#   1) watcher process lock (.runtime/gmail_watcher.lock): يمنع تشغيل نسخة ثانية من
+#      عملية المراقبة نفسها — يُحتجز طوال عمر العملية.
+#   2) ingestion execution lock (.runtime/gmail_ingestion.lock): يضمن تنفيذ سحب واحد
+#      فقط في أي لحظة عبر النظام كله (watcher / pipeline يدوي / زر الداشبورد) —
+#      يُحتجز فقط أثناء run_once() ويُحرَّر قبل الانتظار بين الدورات.
 
 
 def _print_cycle_summary(cycle: int, started: str, interval_min: float, s: dict) -> None:
@@ -131,8 +71,13 @@ def _run_watcher() -> int:
         cycle += 1
         started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         try:
-            summary = pipeline.run_once()
-            _print_cycle_summary(cycle, started, interval_min, summary)
+            # قفل ingestion يُحتجز أثناء run_once() فقط — يخرج من الـ with قبل sleep
+            with ingestion_lock() as acquired:
+                if not acquired:
+                    print("Ingestion already running; cycle skipped")
+                else:
+                    summary = pipeline.run_once()
+                    _print_cycle_summary(cycle, started, interval_min, summary)
         except KeyboardInterrupt:
             print("\n👋 توقف المراقب.")
             return 0
@@ -148,9 +93,10 @@ def _run_watcher() -> int:
 
 
 def main() -> int:
-    watcher_lock = _WatcherLock(PROJECT_ROOT / ".runtime" / "gmail_watcher.lock")
+    # watcher process lock — نسخة واحدة من عملية المراقبة (منفصل عن قفل ingestion)
+    watcher_lock = FileLock(WATCHER_LOCK_PATH)
     lock_state = watcher_lock.acquire()
-    if lock_state == "running":
+    if lock_state == "busy":
         print("Watcher already running")
         return 0
     if lock_state != "acquired":
