@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html class="scroll-smooth" dir="rtl" lang="ar">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>HireLens | حوّل فرز السير الذاتية من ساعات إلى دقائق</title>
+<meta name="description" content="HireLens يحلل السير الذاتية ويرتب المرشحين لكل وظيفة حسب درجة توافق واضحة، مع أسباب الترشيح والاستبعاد بالعربية."/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          "surface": "#F6F8FB",
+          "surface-subtle": "#F1F5F9",
+          "surface-card": "#FFFFFF",
+          "surface-container-low": "#F2F4F6",
+          "on-surface": "#0F172A",
+          "on-surface-variant": "#475569",
+          "outline-variant": "#E2E8F0",
+          "primary": "#0F172A",
+          "primary-container": "#0F172A",
+          "on-primary-container": "#94A3B8",
+          "secondary": "#4F46E5",
+          "secondary-fixed": "#EEF2FF",
+          "success-emerald": "#16A34A",
+          "warning-amber": "#D97706",
+          "error": "#DC2626"
+        },
+        fontSize: {
+          "display-lg": ["48px", {lineHeight: "60px", fontWeight: "700"}],
+          "headline-xl": ["36px", {lineHeight: "44px", fontWeight: "700"}],
+          "headline-lg": ["28px", {lineHeight: "36px", fontWeight: "600"}],
+          "title-md": ["20px", {lineHeight: "28px", fontWeight: "600"}],
+          "body-lg": ["18px", {lineHeight: "28px", fontWeight: "400"}],
+          "body-md": ["16px", {lineHeight: "24px", fontWeight: "400"}],
+          "label-md": ["14px", {lineHeight: "20px", fontWeight: "500"}]
+        },
+        maxWidth: { "container-max": "1440px" }
+      }
+    }
+  }
+</script>
+<style>
+  body { font-family: 'IBM Plex Sans Arabic', 'Tajawal', 'Segoe UI', sans-serif; background-color: #F6F8FB; }
+  .ai-gradient { background: linear-gradient(135deg, #4338ca 0%, #3b82f6 100%); }
+  .material-symbols-outlined { font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24; }
+
+  /* ===== Mockups مبنية بـ CSS (بدل الصور الخارجية) ===== */
+  .mk-frame { background:#fff; border:1px solid rgba(198,198,205,.35); border-radius:16px; box-shadow:0 25px 60px -15px rgba(15,23,42,.25); overflow:hidden; }
+  .mk-top { display:flex; gap:6px; padding:12px 14px; border-bottom:1px solid #f1f5f9; }
+  .mk-top i { width:10px; height:10px; border-radius:99px; background:#e2e8f0; }
+  .mk-body { display:grid; grid-template-columns:1fr 3.2fr; gap:12px; padding:14px; background:#f7f9fb; }
+  .mk-side { background:#fff; border:1px solid #eef2f7; border-radius:10px; padding:10px; }
+  .mk-side b { display:block; color:#4e45d5; font-size:12px; margin-bottom:8px; }
+  .mk-pill { height:20px; border-radius:6px; background:#f1f5f9; margin-bottom:5px; }
+  .mk-pill.on { background:#e3dfff; }
+  .mk-main { display:flex; flex-direction:column; gap:9px; }
+  .mk-stats { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }
+  .mk-stat { background:#fff; border:1px solid #eef2f7; border-radius:9px; padding:9px 10px; }
+  .mk-stat.hl { background:linear-gradient(135deg,#4338ca,#3b82f6); border:none; }
+  .mk-stat b { display:block; font-size:17px; color:#131b2e; line-height:1.2; }
+  .mk-stat span { font-size:9px; color:#64748b; }
+  .mk-stat.hl b, .mk-stat.hl span { color:#fff; }
+  .mk-row { background:#fff; border:1px solid #eef2f7; border-radius:9px; padding:9px 12px; display:flex; align-items:center; gap:10px; }
+  .mk-av { width:26px; height:26px; border-radius:99px; background:#e3dfff; color:#4e45d5; font-size:10px; font-weight:700; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
+  .mk-name { font-size:11px; font-weight:700; color:#131c2e; min-width:76px; }
+  .mk-track { flex:1; height:5px; background:#f1f5f9; border-radius:99px; overflow:hidden; }
+  .mk-fill { height:100%; border-radius:99px; }
+  .mk-score { font-size:10.5px; font-weight:700; min-width:24px; }
+  .mk-badge { font-size:8.5px; font-weight:700; padding:2px 8px; border-radius:6px; white-space:nowrap; }
+  .bk-green { background:#ecfdf5; color:#047857; } .bk-sky { background:#f0f9ff; color:#0369a1; }
+  .bk-amber { background:#fffbeb; color:#b45309; } .bk-red { background:#fef2f2; color:#b91c1c; }
+
+  .mk-chart { display:flex; align-items:flex-end; gap:6px; height:70px; padding:4px 2px 0; }
+  .mk-bar { flex:1; border-radius:4px 4px 0 0; background:#e3dfff; }
+  .mk-bar.hi { background:linear-gradient(180deg,#4338ca,#3b82f6); }
+  .mk-chip { display:inline-block; background:#f1f5f9; border-radius:6px; padding:3px 8px; font-size:9px; color:#334155; font-weight:600; margin:2px; }
+  .mk-ring { width:64px; height:64px; border-radius:99px; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:14px; color:#131b2e; background:conic-gradient(#4338ca 0% 82%, #eef2f7 82% 100%); }
+  .mk-ring > div { width:48px; height:48px; border-radius:99px; background:#fff; display:flex; align-items:center; justify-content:center; }
+
+  .faq-icon { transition: transform .25s; }
+</style>
+</head>
+<body class="antialiased text-on-surface">
+
+<!-- 1) Header -->
+<nav class="fixed top-0 w-full z-50 bg-surface/80 backdrop-blur-md border-b border-outline-variant/30 shadow-sm">
+  <div class="flex justify-between items-center px-6 lg:px-8 py-4 max-w-container-max mx-auto">
+    <div class="flex items-center gap-8">
+      <a href="#" class="text-headline-lg font-bold text-primary">HireLens</a>
+      <div class="hidden md:flex gap-6">
+        <a class="text-label-md text-secondary font-bold border-b-2 border-secondary pb-1" href="#">الرئيسية</a>
+        <a class="text-label-md text-on-surface-variant hover:text-secondary transition-colors" href="#how-it-works">كيف يعمل</a>
+        <a class="text-label-md text-on-surface-variant hover:text-secondary transition-colors" href="#features">المميزات</a>
+        <a class="text-label-md text-on-surface-variant hover:text-secondary transition-colors" href="#pricing">الأسعار</a>
+        <a class="text-label-md text-on-surface-variant hover:text-secondary transition-colors" href="#faq">الأسئلة الشائعة</a>
+      </div>
+    </div>
+    <div class="flex items-center gap-3">
+      <button onclick="openLogin()" class="border border-outline-variant text-primary px-5 py-2 rounded-lg text-label-md font-bold hover:border-secondary hover:text-secondary transition-all bg-white/60">تسجيل الدخول</button>
+      <a href="#contact" class="bg-secondary text-white px-6 py-2 rounded-lg text-label-md font-bold hover:opacity-85 transition-all active:scale-95">احجز ديمو</a>
+    </div>
+  </div>
+</nav>
+
+<!-- 2) Hero -->
+<section class="pt-32 pb-20 px-6 lg:px-8">
+  <div class="max-w-container-max mx-auto grid lg:grid-cols-2 gap-16 items-center">
+    <div>
+      <span class="bg-secondary/10 text-secondary text-label-md px-4 py-1.5 rounded-full mb-6 inline-block font-bold">فرز السير الذاتية بذكاء… والقرار يبقى لك</span>
+      <h1 class="text-4xl lg:text-display-lg font-bold mb-6 leading-tight">
+        حوّل فرز السير الذاتية من <span class="text-secondary">ساعات إلى دقائق</span>
+      </h1>
+      <p class="text-body-lg text-on-surface-variant mb-10 max-w-xl">
+        HireLens يحلل السير الذاتية ويرتب المرشحين لكل وظيفة حسب درجة توافق واضحة، مع أسباب الترشيح والاستبعاد بالعربية.
+      </p>
+      <div class="flex flex-wrap gap-4">
+        <a href="#contact" class="ai-gradient text-white px-8 py-4 rounded-xl text-title-md hover:shadow-lg transition-all flex items-center gap-2">
+          <span>احجز ديمو 15 دقيقة</span>
+          <span class="material-symbols-outlined" style="font-variation-settings:'FILL' 1;">auto_awesome</span>
+        </a>
+        <a href="#how-it-works" class="border border-outline-variant text-primary px-8 py-4 rounded-xl text-title-md hover:bg-surface-container-low transition-all">شاهد كيف يعمل</a>
+      </div>
+      <p class="text-sm text-on-surface-variant mt-6">الترشيح آلي ومبدئي، والقرار النهائي دائمًا لمسؤول التوظيف.</p>
+    </div>
+    <div class="relative">
+      <div class="absolute -top-10 -right-10 w-64 h-64 bg-secondary/10 rounded-full blur-3xl"></div>
+      <!-- Dashboard mockup (CSS) -->
+      <div class="mk-frame relative">
+        <div class="mk-top"><i></i><i></i><i></i></div>
+        <div class="mk-body">
+          <div class="mk-side">
+            <b>HireLens</b>
+            <div class="mk-pill on"></div><div class="mk-pill"></div><div class="mk-pill"></div><div class="mk-pill"></div><div class="mk-pill"></div>
+          </div>
+          <div class="mk-main">
+            <div class="mk-stats">
+              <div class="mk-stat hl"><b>3</b><span>مطابقات قوية</span></div>
+              <div class="mk-stat"><b>9</b><span>إجمالي المرشحين</span></div>
+              <div class="mk-stat"><b>3</b><span>وظائف مفتوحة</span></div>
+              <div class="mk-stat"><b>2</b><span>مرشحون جدد</span></div>
+            </div>
+            <div class="mk-row"><span class="mk-av">فح</span><span class="mk-name">فهد الحربي</span><div class="mk-track"><div class="mk-fill" style="width:96%;background:#10b981"></div></div><span class="mk-score" style="color:#059669">96</span><span class="mk-badge bk-green">ترشيح قوي</span></div>
+            <div class="mk-row"><span class="mk-av">سق</span><span class="mk-name">سعود القحطاني</span><div class="mk-track"><div class="mk-fill" style="width:73%;background:#3b82f6"></div></div><span class="mk-score" style="color:#0369a1">73</span><span class="mk-badge bk-sky">جيد</span></div>
+            <div class="mk-row"><span class="mk-av">عش</span><span class="mk-name">عبدالله الشمري</span><div class="mk-track"><div class="mk-fill" style="width:56%;background:#f59e0b"></div></div><span class="mk-score" style="color:#b45309">56</span><span class="mk-badge bk-amber">بحاجة مراجعة</span></div>
+            <div class="mk-row"><span class="mk-av">ند</span><span class="mk-name">نايف الدوسري</span><div class="mk-track"><div class="mk-fill" style="width:27%;background:#ef4444"></div></div><span class="mk-score" style="color:#b91c1c">27</span><span class="mk-badge bk-red">غير مناسب</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 3) المشكلة -->
+<section class="py-24 bg-surface-subtle">
+  <div class="max-w-container-max mx-auto px-6 lg:px-8">
+    <div class="text-center mb-16">
+      <h2 class="text-headline-xl mb-4">مشكلة التوظيف ليست في قلة المرشحين...</h2>
+      <p class="text-body-lg text-on-surface-variant max-w-2xl mx-auto">بل في الوقت الضائع في فرز مئات الطلبات غير المتوافقة.</p>
+    </div>
+    <div class="grid md:grid-cols-3 gap-8">
+      <div class="bg-white p-8 rounded-2xl shadow-sm hover:shadow-md transition-shadow">
+        <div class="w-12 h-12 bg-error/10 text-error rounded-lg flex items-center justify-center mb-6"><span class="material-symbols-outlined">hourglass_empty</span></div>
+        <h3 class="text-title-md mb-3">إهدار الوقت</h3>
+        <p class="text-body-md text-on-surface-variant">فتح كل ملف وقراءته وتصنيفه يدويًا يستهلك ساعات طويلة من وقت فريق الموارد البشرية كل أسبوع.</p>
+      </div>
+      <div class="bg-white p-8 rounded-2xl shadow-sm hover:shadow-md transition-shadow">
+        <div class="w-12 h-12 bg-warning-amber/10 text-warning-amber rounded-lg flex items-center justify-center mb-6"><span class="material-symbols-outlined">filter_alt_off</span></div>
+        <h3 class="text-title-md mb-3">فرز غير موحد</h3>
+        <p class="text-body-md text-on-surface-variant">كل موظف يفرز بمعاييره الخاصة وبلا سبب موثق — والمرشح الممتاز قد يضيع في آخر القائمة.</p>
+      </div>
+      <div class="bg-white p-8 rounded-2xl shadow-sm hover:shadow-md transition-shadow">
+        <div class="w-12 h-12 bg-secondary/10 text-secondary rounded-lg flex items-center justify-center mb-6"><span class="material-symbols-outlined">visibility_off</span></div>
+        <h3 class="text-title-md mb-3">بيانات غير منظمة</h3>
+        <p class="text-body-md text-on-surface-variant">صعوبة مقارنة المرشحين بسبب اختلاف نماذج السير الذاتية وصيغها وترتيب معلوماتها.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 4) كيف يعمل -->
+<section class="py-24" id="how-it-works">
+  <div class="max-w-container-max mx-auto px-6 lg:px-8">
+    <div class="flex flex-col md:flex-row items-center gap-16">
+      <div class="flex-1">
+        <h2 class="text-headline-xl mb-6 leading-tight">HireLens يحوّل الفوضى إلى قائمة مرشحين مرتبة</h2>
+        <div class="space-y-8">
+          <div class="flex gap-4">
+            <div class="w-10 h-10 rounded-full ai-gradient text-white flex items-center justify-center font-bold shrink-0">1</div>
+            <div><h4 class="text-title-md mb-1">استقبال تلقائي</h4><p class="text-on-surface-variant">اربط بريد التوظيف أو ارفع ملفات السير الذاتية مباشرة — PDF أو DOCX.</p></div>
+          </div>
+          <div class="flex gap-4">
+            <div class="w-10 h-10 rounded-full ai-gradient text-white flex items-center justify-center font-bold shrink-0">2</div>
+            <div><h4 class="text-title-md mb-1">تحليل عميق بالذكاء الاصطناعي</h4><p class="text-on-surface-variant">استخراج أكثر من 30 حقلًا: الخبرات، المهارات، الشهادات، اللغات، والمدينة.</p></div>
+          </div>
+          <div class="flex gap-4">
+            <div class="w-10 h-10 rounded-full ai-gradient text-white flex items-center justify-center font-bold shrink-0">3</div>
+            <div><h4 class="text-title-md mb-1">مطابقة ذكية (Match Score)</h4><p class="text-on-surface-variant">درجة توافق من 100 لكل وظيفة بمعادلة معلنة، مع أسباب الترشيح والاستبعاد بالعربية.</p></div>
+          </div>
+        </div>
+      </div>
+      <div class="flex-1 bg-surface-container-low p-8 rounded-3xl relative overflow-hidden w-full">
+        <div class="space-y-4">
+          <div class="bg-white p-4 rounded-xl shadow-sm flex items-center justify-between border-r-4 border-secondary">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-full bg-secondary/10 text-secondary flex items-center justify-center font-bold text-sm">نس</div>
+              <div><div class="text-label-md font-bold">نورة السبيعي</div><div class="text-[11px] text-on-surface-variant">محاسبة أولى — الرياض</div></div>
+            </div>
+            <div class="text-secondary font-bold">95 / 100</div>
+          </div>
+          <div class="bg-white/70 p-4 rounded-xl shadow-sm flex items-center justify-between opacity-60">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-full bg-slate-200"></div>
+              <div><div class="text-label-md">ريم المطيري</div><div class="text-[11px] text-on-surface-variant">محاسبة</div></div>
+            </div>
+            <div class="text-on-surface-variant font-bold">48</div>
+          </div>
+          <div class="bg-white p-4 rounded-xl shadow-sm text-[13px] text-on-surface-variant leading-relaxed">
+            <span class="text-secondary font-bold">لماذا رُشّحت؟</span>
+            تمتلك 3 من 3 مهارات مطلوبة (Excel، القيود اليومية، التسويات البنكية)؛ خبرة 5 سنوات والمطلوب 3+؛ نفس المدينة.
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 5) المميزات (قسم داكن) -->
+<section class="py-24 text-white overflow-hidden relative" id="features" style="background:#131b2e">
+  <div class="max-w-container-max mx-auto px-6 lg:px-8 relative z-10">
+    <div class="text-center mb-16">
+      <h2 class="text-headline-xl mb-4">مميزات صممت لفرق التوظيف الحديثة</h2>
+      <p class="text-on-primary-container text-body-lg">كل ما تحتاجه لاتخاذ قرارات توظيف أسرع وأعدل.</p>
+    </div>
+    <div class="grid md:grid-cols-3 gap-6">
+      <div class="bg-white/5 border border-white/10 p-8 rounded-2xl hover:bg-white/10 transition-colors">
+        <span class="material-symbols-outlined text-indigo-300 mb-4 text-3xl">mail</span>
+        <h3 class="text-title-md mb-2">استقبال تلقائي</h3>
+        <p class="text-slate-300 text-sm">ربط مباشر مع بريد التوظيف لاستيراد السير فور وصولها — دون حذف أي رسالة.</p>
+      </div>
+      <div class="bg-white/5 border border-white/10 p-8 rounded-2xl hover:bg-white/10 transition-colors">
+        <span class="material-symbols-outlined text-indigo-300 mb-4 text-3xl" style="font-variation-settings:'FILL' 1;">psychology</span>
+        <h3 class="text-title-md mb-2">تحليل AI</h3>
+        <p class="text-slate-300 text-sm">استخراج بيانات المرشح كاملة من نص السيرة — الخبرات والمهارات والشهادات واللغات.</p>
+      </div>
+      <div class="bg-white/5 border border-white/10 p-8 rounded-2xl hover:bg-white/10 transition-colors">
+        <span class="material-symbols-outlined text-indigo-300 mb-4 text-3xl">target</span>
+        <h3 class="text-title-md mb-2">Match Score شفاف</h3>
+        <p class="text-slate-300 text-sm">درجة من 100 بمعادلة معلنة: المهارات 30% · الخبرة 20% · التخصص 15% · وغيرها.</p>
+      </div>
+      <div class="bg-white/5 border border-white/10 p-8 rounded-2xl hover:bg-white/10 transition-colors">
+        <span class="material-symbols-outlined text-indigo-300 mb-4 text-3xl">chat_bubble</span>
+        <h3 class="text-title-md mb-2">أسباب الترشيح</h3>
+        <p class="text-slate-300 text-sm">شرح مكتوب بالعربية لكل مرشح: لماذا رُشّح، ولماذا نقصت درجته — لا استبعاد صامت.</p>
+      </div>
+      <div class="bg-white/5 border border-white/10 p-8 rounded-2xl hover:bg-white/10 transition-colors">
+        <span class="material-symbols-outlined text-indigo-300 mb-4 text-3xl">content_copy</span>
+        <h3 class="text-title-md mb-2">منع التكرار</h3>
+        <p class="text-slate-300 text-sm">كشف الملفات المكررة تلقائيًا ببصمة رقمية — حتى لو وصلت من مصادر مختلفة.</p>
+      </div>
+      <div class="bg-white/5 border border-white/10 p-8 rounded-2xl hover:bg-white/10 transition-colors">
+        <span class="material-symbols-outlined text-indigo-300 mb-4 text-3xl">grid_on</span>
+        <h3 class="text-title-md mb-2">تصدير Excel</h3>
+        <p class="text-slate-300 text-sm">تقرير كامل بالمرشحين ودرجاتهم وأسبابهم بضغطة زر — جاهز للإدارة.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 6) معاينة الداشبورد (Bento) -->
+<section class="py-24">
+  <div class="max-w-container-max mx-auto px-6 lg:px-8">
+    <div class="text-center mb-16"><h2 class="text-headline-xl mb-4">بساطة التصميم، قوة الأداء</h2></div>
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-6">
+      <!-- اللوحة الرئيسية -->
+      <div class="md:col-span-8 bg-white rounded-3xl shadow-lg border border-outline-variant/30 relative p-6">
+        <div class="absolute top-4 left-4 bg-surface-subtle px-4 py-1.5 rounded-full text-label-md font-bold z-10">لوحة المتابعة الشاملة</div>
+        <div class="mk-stats mb-4 mt-8">
+          <div class="mk-stat hl"><b>12,500</b><span>سيرة معالجة</span></div>
+          <div class="mk-stat"><b>48</b><span>وظيفة</span></div>
+          <div class="mk-stat"><b>317</b><span>ترشيح قوي</span></div>
+          <div class="mk-stat"><b>7</b><span>مستخدمون</span></div>
+        </div>
+        <div class="mk-chart mb-4">
+          <div class="mk-bar" style="height:35%"></div><div class="mk-bar" style="height:55%"></div>
+          <div class="mk-bar hi" style="height:80%"></div><div class="mk-bar" style="height:45%"></div>
+          <div class="mk-bar hi" style="height:95%"></div><div class="mk-bar" style="height:60%"></div>
+          <div class="mk-bar" style="height:40%"></div><div class="mk-bar hi" style="height:70%"></div>
+          <div class="mk-bar" style="height:50%"></div><div class="mk-bar hi" style="height:88%"></div>
+        </div>
+        <div class="mk-row"><span class="mk-av">خز</span><span class="mk-name">خالد الزهراني</span><div class="mk-track"><div class="mk-fill" style="width:95%;background:#10b981"></div></div><span class="mk-score" style="color:#059669">95</span><span class="mk-badge bk-green">ترشيح قوي</span></div>
+        <div class="mk-row mt-2"><span class="mk-av">مع</span><span class="mk-name">ماجد العتيبي</span><div class="mk-track"><div class="mk-fill" style="width:62%;background:#3b82f6"></div></div><span class="mk-score" style="color:#0369a1">62</span><span class="mk-badge bk-sky">جيد</span></div>
+      </div>
+      <div class="md:col-span-4 grid grid-rows-2 gap-6">
+        <!-- ملف مرشح -->
+        <div class="bg-white rounded-3xl shadow-lg border border-outline-variant/30 p-6">
+          <div class="flex items-center gap-3 mb-3">
+            <div class="w-11 h-11 rounded-full bg-secondary/10 text-secondary flex items-center justify-center font-bold">فح</div>
+            <div><div class="font-bold text-[15px]">فهد الحربي</div><div class="text-[11px] text-on-surface-variant">مهندس ميكانيكي أول — 6 سنوات</div></div>
+          </div>
+          <div><span class="mk-chip">AutoCAD</span><span class="mk-chip">SolidWorks</span><span class="mk-chip">HVAC</span><span class="mk-chip">Revit</span></div>
+          <div class="text-[11.5px] text-on-surface-variant mt-3 leading-relaxed">ملخص AI: مهندس بخبرة قوية في أنظمة التكييف والتصميم الميكانيكي بالرياض…</div>
+        </div>
+        <!-- مقارنة -->
+        <div class="bg-white rounded-3xl shadow-lg border border-outline-variant/30 p-6">
+          <div class="text-label-md font-bold mb-4">مقارنة المرشحين</div>
+          <div class="flex justify-around items-center">
+            <div class="text-center"><div class="mk-ring" style="background:conic-gradient(#10b981 0% 96%, #eef2f7 96% 100%)"><div>96</div></div><div class="text-[10px] mt-2 font-bold">فهد</div></div>
+            <div class="text-center"><div class="mk-ring" style="background:conic-gradient(#3b82f6 0% 73%, #eef2f7 73% 100%)"><div>73</div></div><div class="text-[10px] mt-2 font-bold">سعود</div></div>
+            <div class="text-center"><div class="mk-ring" style="background:conic-gradient(#f59e0b 0% 56%, #eef2f7 56% 100%)"><div>56</div></div><div class="text-[10px] mt-2 font-bold">عبدالله</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 7) الفوائد -->
+<section class="py-24 bg-surface-subtle">
+  <div class="max-w-container-max mx-auto px-6 lg:px-8">
+    <div class="mb-16"><h2 class="text-headline-xl mb-2">لماذا HireLens؟</h2><p class="text-body-lg text-on-surface-variant">ما يتغير فعليًا في يوم فريق التوظيف.</p></div>
+    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6">
+      <div class="p-6 rounded-xl border border-outline-variant bg-white space-y-3"><div class="text-secondary text-4xl font-bold">&lt; دقيقة</div><div class="text-title-md leading-tight">لتحليل السيرة الواحدة كاملة</div></div>
+      <div class="p-6 rounded-xl border border-outline-variant bg-white space-y-3"><div class="text-success-emerald text-4xl font-bold">100%</div><div class="text-title-md leading-tight">من السير تُقرأ بنفس الدقة</div></div>
+      <div class="p-6 rounded-xl border border-outline-variant bg-white space-y-3"><div class="text-secondary text-4xl font-bold">0</div><div class="text-title-md leading-tight">استبعاد صامت — سبب مكتوب لكل قرار</div></div>
+      <div class="p-6 rounded-xl border border-outline-variant bg-white space-y-3"><div class="text-secondary text-4xl font-bold">24/7</div><div class="text-title-md leading-tight">استقبال ومعالجة دون توقف</div></div>
+      <div class="p-6 rounded-xl border border-outline-variant bg-white space-y-3"><div class="text-secondary text-4xl font-bold">30+</div><div class="text-title-md leading-tight">حقلًا يُستخرج من كل سيرة</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- 8) الأسعار -->
+<section class="py-24" id="pricing">
+  <div class="max-w-container-max mx-auto px-6 lg:px-8">
+    <div class="text-center mb-16">
+      <h2 class="text-headline-xl mb-4">خطط تناسب حجم أعمالك</h2>
+      <p class="text-on-surface-variant">تأسيس مرة واحدة يشمل التجهيز والتدريب، ثم اشتراك شهري ثابت. خصم 15% عند الدفع السنوي.</p>
+    </div>
+    <div class="grid md:grid-cols-3 gap-8 items-center">
+      <!-- Starter -->
+      <div class="border border-outline-variant bg-white rounded-3xl p-8 flex flex-col">
+        <h3 class="text-headline-lg mb-2">الأساسي</h3>
+        <div class="flex items-baseline gap-1"><span class="text-3xl font-bold">1,200</span><span class="text-on-surface-variant">ر.س / شهر</span></div>
+        <div class="text-sm text-on-surface-variant mb-6">+ تأسيس 3,500 ر.س (مرة واحدة)</div>
+        <ul class="space-y-4 mb-8 flex-grow">
+          <li class="flex items-center gap-2"><span class="material-symbols-outlined text-success-emerald">check_circle</span> حتى 200 سيرة شهريًا</li>
+          <li class="flex items-center gap-2"><span class="material-symbols-outlined text-success-emerald">check_circle</span> مستخدمان</li>
+          <li class="flex items-center gap-2"><span class="material-symbols-outlined text-success-emerald">check_circle</span> رفع يدوي + بريد توظيف واحد</li>
+          <li class="flex items-center gap-2"><span class="material-symbols-outlined text-success-emerald">check_circle</span> تصدير Excel</li>
+        </ul>
+        <a href="#contact" class="w-full py-3 rounded-xl border border-secondary text-secondary font-bold hover:bg-secondary/5 transition-colors text-center">اختر الخطة</a>
+      </div>
+      <!-- Business -->
+      <div class="text-white rounded-3xl p-8 flex flex-col relative shadow-2xl md:scale-105 border-4 border-secondary" style="background:#131b2e">
+        <div class="absolute -top-4 right-8 bg-secondary text-white px-4 py-1 rounded-full text-xs font-bold">الأكثر طلبًا</div>
+        <h3 class="text-headline-lg mb-2">الأعمال</h3>
+        <div class="flex items-baseline gap-1"><span class="text-3xl font-bold">2,500</span><span class="text-slate-300">ر.س / شهر</span></div>
+        <div class="text-sm text-slate-300 mb-6">+ تأسيس 7,500 ر.س (مرة واحدة)</div>
+        <ul class="space-y-4 mb-8 flex-grow">
+          <li class="flex items-center gap-2"><span class="material-symbols-outlined text-indigo-300">check_circle</span> حتى 1,000 سيرة شهريًا</li>
+          <li class="flex items-center gap-2"><span class="material-symbols-outlined text-indigo-300">check_circle</span> 5 مستخدمين</li>
+          <li class="flex items-center gap-2"><span class="material-symbols-outlined text-indigo-300">check_circle</span> بريد + رفع يدوي + تقارير</li>
+          <li class="flex items-center gap-2"><span class="material-symbols-outlined text-indigo-300">check_circle</span> تصدير Excel + دعم نفس اليوم</li>
+        </ul>
+        <a href="#contact" class="w-full py-3 rounded-xl bg-secondary text-white font-bold hover:opacity-90 transition-opacity text-center">ابدأ الآن</a>
+      </div>
+      <!-- Enterprise -->
+      <div class="border border-outline-variant bg-white rounded-3xl p-8 flex flex-col">
+        <h3 class="text-headline-lg mb-2">المؤسسات</h3>
+        <div class="flex items-baseline gap-1 mb-6"><span class="text-3xl font-bold">حسب النطاق</span></div>
+        <ul class="space-y-4 mb-8 flex-grow">
+          <li class="flex items-center gap-2"><span class="material-symbols-outlined text-success-emerald">check_circle</span> 3,000+ سيرة شهريًا</li>
+          <li class="flex items-center gap-2"><span class="material-symbols-outlined text-success-emerald">check_circle</span> مستخدمون غير محدودين</li>
+          <li class="flex items-center gap-2"><span class="material-symbols-outlined text-success-emerald">check_circle</span> بيئة خاصة معزولة</li>
+          <li class="flex items-center gap-2"><span class="material-symbols-outlined text-success-emerald">check_circle</span> دعم متقدم + SLA</li>
+        </ul>
+        <a href="#contact" class="w-full py-3 rounded-xl border border-outline-variant text-primary font-bold hover:bg-surface-container-low transition-colors text-center">تحدث للمبيعات</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 9) FAQ -->
+<section class="py-24 bg-surface" id="faq">
+  <div class="max-w-3xl mx-auto px-6 lg:px-8">
+    <div class="text-center mb-16"><h2 class="text-headline-xl">الأسئلة الشائعة</h2></div>
+    <div class="space-y-4">
+      <div class="border-b border-outline-variant pb-4">
+        <button class="w-full flex justify-between items-center text-right text-title-md py-4 focus:outline-none" onclick="toggleFaq(this)">
+          <span>هل يتخذ النظام قرار التوظيف؟</span><span class="material-symbols-outlined faq-icon">expand_more</span>
+        </button>
+        <div class="hidden text-on-surface-variant text-body-md pb-4 pl-2">لا — إطلاقًا. HireLens يرتب ويشرح فقط، والقرار النهائي في الترشيح أو الرفض يعود حصريًا لمسؤول التوظيف لديكم، ولا يُستبعد أي مرشح بدون سبب مكتوب.</div>
+      </div>
+      <div class="border-b border-outline-variant pb-4">
+        <button class="w-full flex justify-between items-center text-right text-title-md py-4 focus:outline-none" onclick="toggleFaq(this)">
+          <span>كيف يُحسب الـ Match Score؟</span><span class="material-symbols-outlined faq-icon">expand_more</span>
+        </button>
+        <div class="hidden text-on-surface-variant text-body-md pb-4 pl-2">بمعادلة معلنة وثابتة من 100: المهارات المطلوبة 30% · سنوات الخبرة 20% · التخصص 15% · الشهادات 10% · الموقع 10% · اللغة 10% · عوامل إضافية 5% — مع تفصيل مصدر كل نقطة.</div>
+      </div>
+      <div class="border-b border-outline-variant pb-4">
+        <button class="w-full flex justify-between items-center text-right text-title-md py-4 focus:outline-none" onclick="toggleFaq(this)">
+          <span>هل يدعم النظام اللغة العربية بالكامل؟</span><span class="material-symbols-outlined faq-icon">expand_more</span>
+        </button>
+        <div class="hidden text-on-surface-variant text-body-md pb-4 pl-2">نعم — الواجهة عربية RTL بالكامل، وأسباب الترشيح والاستبعاد والملخصات تُكتب بالعربية، ويفهم النظام السير العربية والإنجليزية.</div>
+      </div>
+      <div class="border-b border-outline-variant pb-4">
+        <button class="w-full flex justify-between items-center text-right text-title-md py-4 focus:outline-none" onclick="toggleFaq(this)">
+          <span>ما الصيغ المدعومة؟ وماذا عن السير المصورة؟</span><span class="material-symbols-outlined faq-icon">expand_more</span>
+        </button>
+        <div class="hidden text-on-surface-variant text-body-md pb-4 pl-2">PDF وDOCX. السير الممسوحة ضوئيًا (صور) غير مدعومة حاليًا ويُنبَّه عنها برسالة واضحة بدل إعطاء نتيجة خاطئة.</div>
+      </div>
+      <div class="border-b border-outline-variant pb-4">
+        <button class="w-full flex justify-between items-center text-right text-title-md py-4 focus:outline-none" onclick="toggleFaq(this)">
+          <span>هل بيانات المرشحين آمنة؟</span><span class="material-symbols-outlined faq-icon">expand_more</span>
+        </button>
+        <div class="hidden text-on-surface-variant text-body-md pb-4 pl-2">لكل شركة بيئة مستقلة معزولة بالكامل (قاعدة بيانات وتخزين خاصان)، ملفات السير في تخزين غير عام بروابط مؤقتة، والبيانات تُعالج لغرض التوظيف فقط ولا تُباع ولا تُشارك.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 10) التواصل / حجز ديمو -->
+<section class="py-24 bg-surface-subtle" id="contact">
+  <div class="max-w-3xl mx-auto px-6 lg:px-8">
+    <div class="text-center mb-12">
+      <h2 class="text-headline-xl mb-4">احجز ديمو 15 دقيقة</h2>
+      <p class="text-on-surface-variant">عبّئ النموذج وسنتواصل معك خلال يوم عمل لتحديد موعد العرض.</p>
+    </div>
+    <div class="bg-white rounded-3xl shadow-lg border border-outline-variant/30 p-8">
+      <form onsubmit="return submitContact(event)">
+        <div class="grid md:grid-cols-2 gap-5">
+          <div><label class="block text-label-md font-bold mb-1.5" for="name">الاسم *</label><input class="w-full rounded-lg border-outline-variant focus:border-secondary focus:ring-secondary/20" id="name" name="name" required type="text" placeholder="اسمك الكامل"/></div>
+          <div><label class="block text-label-md font-bold mb-1.5" for="company">الشركة *</label><input class="w-full rounded-lg border-outline-variant focus:border-secondary focus:ring-secondary/20" id="company" name="company" required type="text" placeholder="اسم شركتك"/></div>
+          <div><label class="block text-label-md font-bold mb-1.5" for="phone">رقم الجوال *</label><input class="w-full rounded-lg border-outline-variant focus:border-secondary focus:ring-secondary/20" id="phone" name="phone" required type="tel" placeholder="05xxxxxxxx" dir="ltr" style="text-align:right"/></div>
+          <div><label class="block text-label-md font-bold mb-1.5" for="email">الإيميل *</label><input class="w-full rounded-lg border-outline-variant focus:border-secondary focus:ring-secondary/20" id="email" name="email" required type="email" placeholder="you@company.com" dir="ltr" style="text-align:right"/></div>
+          <div class="md:col-span-2"><label class="block text-label-md font-bold mb-1.5" for="volume">كم سيرة ذاتية تستقبلون شهريًا؟</label>
+            <select class="w-full rounded-lg border-outline-variant focus:border-secondary focus:ring-secondary/20" id="volume" name="volume">
+              <option>أقل من 50</option><option selected>50 – 200</option><option>200 – 1,000</option><option>أكثر من 1,000</option>
+            </select>
+          </div>
+          <div class="md:col-span-2"><label class="block text-label-md font-bold mb-1.5" for="message">رسالتك</label><textarea class="w-full rounded-lg border-outline-variant focus:border-secondary focus:ring-secondary/20" id="message" name="message" rows="4" placeholder="أخبرنا عن احتياجكم…"></textarea></div>
+        </div>
+        <div class="mt-6 grid gap-4" id="ctaButtons">
+          <button type="submit" class="ai-gradient text-white py-3.5 rounded-xl font-bold hover:shadow-lg transition-all">إرسال طلب الديمو</button>
+          <!-- TODO: replace with real WhatsApp number then uncomment this button.
+               Example: href="https://wa.me/9665XXXXXXXX?text=أرغب بحجز ديمو HireLens"
+          <a href="https://wa.me/9665XXXXXXXX?text=%D8%A3%D8%B1%D8%BA%D8%A8%20%D8%A8%D8%AD%D8%AC%D8%B2%20%D8%AF%D9%8A%D9%85%D9%88%20HireLens" target="_blank" rel="noopener" class="border-2 border-success-emerald text-success-emerald py-3 rounded-xl font-bold text-center hover:bg-success-emerald/5 transition-colors flex items-center justify-center gap-2">
+            <span class="material-symbols-outlined">chat</span> تواصل واتساب
+          </a>
+          -->
+        </div>
+        <p class="text-xs text-on-surface-variant text-center mt-4">الإرسال يفتح برنامج البريد لديك مباشرةً إلى contact@hirelens.sa</p>
+        <p class="text-xs text-success-emerald font-bold text-center mt-2" id="sentNote" style="display:none">✓ تم تجهيز رسالتك — أرسلها من برنامج البريد وسنرد خلال يوم عمل.</p>
+      </form>
+    </div>
+  </div>
+</section>
+
+<!-- 11) CTA نهائي -->
+<section class="py-24 px-6 lg:px-8">
+  <div class="max-w-container-max mx-auto rounded-[40px] p-10 md:p-16 text-center text-white relative overflow-hidden" style="background:#131b2e">
+    <div class="relative z-10">
+      <h2 class="text-3xl md:text-display-lg font-bold mb-6">جاهز تختصر وقت فرز السير الذاتية؟</h2>
+      <p class="text-body-lg mb-10 text-slate-300 max-w-2xl mx-auto">جرّب HireLens على بياناتكم الحقيقية — نجهز تجربة Pilot كاملة خلال يومي عمل.</p>
+      <div class="flex flex-col sm:flex-row justify-center gap-4">
+        <a href="#contact" class="ai-gradient px-12 py-5 rounded-2xl text-title-md text-white hover:shadow-2xl transition-all">ابدأ ديمو مجاني</a>
+        <a href="#pricing" class="border border-white/20 px-12 py-5 rounded-2xl text-title-md text-white hover:bg-white/10 transition-all">استعرض الباقات</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 12) Footer -->
+<footer class="w-full pt-10 pb-6 bg-white border-t border-outline-variant/50">
+  <div class="flex flex-col md:flex-row justify-between items-center px-6 lg:px-8 max-w-container-max mx-auto gap-6">
+    <div class="flex flex-col items-center md:items-start gap-1">
+      <span class="text-headline-lg font-bold text-primary">HireLens</span>
+      <p class="text-on-surface-variant text-sm">فرز السير الذاتية بذكاء… والقرار يبقى لك</p>
+    </div>
+    <div class="flex gap-6">
+      <a class="text-body-md text-on-surface-variant hover:text-secondary transition-colors" href="login.html" onclick="if(window.openLogin){openLogin();return false;}">تسجيل الدخول</a>
+      <a class="text-body-md text-on-surface-variant hover:text-secondary transition-colors" href="privacy.html">سياسة الخصوصية</a>
+      <a class="text-body-md text-on-surface-variant hover:text-secondary transition-colors" href="terms.html">شروط الاستخدام</a>
+      <a class="text-body-md text-on-surface-variant hover:text-secondary transition-colors" href="#contact">اتصل بنا</a>
+    </div>
+    <div class="text-on-surface-variant text-sm text-center">
+      © 2026 HireLens. جميع الحقوق محفوظة.
+      <div class="text-xs mt-1 opacity-70">الترشيح آلي ومبدئي، والقرار النهائي دائمًا لمسؤول التوظيف.</div>
+    </div>
+  </div>
+</footer>
+
+<!-- Login Modal -->
+<div id="loginModal" class="hidden fixed inset-0 z-[100] items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+  <!-- الخلفية الشفافة مع blur — الضغط عليها يغلق -->
+  <div class="absolute inset-0 backdrop-blur-sm" style="background:rgba(19,27,46,.45)" onclick="closeLogin()"></div>
+  <div class="relative bg-white rounded-3xl shadow-2xl border border-outline-variant/30 w-full max-w-[420px] p-8 z-10">
+    <button onclick="closeLogin()" aria-label="إغلاق" class="absolute top-4 left-4 w-9 h-9 rounded-full bg-surface-subtle text-on-surface-variant hover:bg-secondary/10 hover:text-secondary transition-colors flex items-center justify-center">
+      <span class="material-symbols-outlined text-[20px]">close</span>
+    </button>
+    <div class="text-center mb-6">
+      <div class="text-2xl font-bold text-secondary mb-3">HireLens</div>
+      <h3 id="loginTitle" class="text-xl font-bold text-primary">تسجيل الدخول إلى HireLens</h3>
+      <p class="text-on-surface-variant text-sm mt-2">ادخل إلى لوحة التحكم لإدارة الوظائف والمرشحين والسير الذاتية.</p>
+    </div>
+    <form id="modalLoginForm" onsubmit="return handleModalLogin(event)">
+      <div class="mb-4">
+        <label class="block text-sm font-bold mb-1.5" for="m_email">البريد الإلكتروني</label>
+        <input class="w-full rounded-lg border-outline-variant focus:border-secondary focus:ring-secondary/20" id="m_email" name="email" type="email" required placeholder="you@company.com" dir="ltr" style="text-align:right" autocomplete="username"/>
+      </div>
+      <div class="mb-2">
+        <label class="block text-sm font-bold mb-1.5" for="m_password">كلمة المرور</label>
+        <input class="w-full rounded-lg border-outline-variant focus:border-secondary focus:ring-secondary/20" id="m_password" name="password" type="password" required placeholder="••••••••" autocomplete="current-password"/>
+      </div>
+      <div class="text-left mb-5">
+        <span class="text-xs text-on-surface-variant/60 cursor-not-allowed select-none">نسيت كلمة المرور؟ <span class="bg-surface-subtle px-2 py-0.5 rounded-full font-bold">قريبًا</span></span>
+      </div>
+      <button type="submit" id="modalLoginBtn" class="w-full ai-gradient text-white py-3 rounded-xl font-bold hover:shadow-lg transition-all flex items-center justify-center gap-2">
+        <span class="material-symbols-outlined text-[20px]">login</span> تسجيل الدخول
+      </button>
+      <p id="modalRedirectMsg" class="hidden text-center text-success-emerald font-bold text-sm mt-4">✓ سيتم تحويلك إلى لوحة التحكم…</p>
+    </form>
+    <div class="text-center mt-5 pt-4 border-t border-outline-variant/40">
+      <a href="http://localhost:8501" class="app-direct-link text-xs text-secondary font-bold hover:underline">الدخول إلى لوحة التحكم مباشرة ←</a>
+    </div>
+  </div>
+</div>
+
+<script>
+  // عنوان لوحة التحكم الحقيقية (Streamlit)
+  // TODO: replace with https://app.hirelens.sa in production
+  const APP_URL = "http://localhost:8501";
+
+  // الموقع static بلا Backend — لا تحقق من البيانات هنا؛ المصادقة الفعلية داخل لوحة التحكم.
+  function openLogin() {
+    const m = document.getElementById('loginModal');
+    m.classList.remove('hidden');
+    m.classList.add('flex');
+    document.body.style.overflow = 'hidden';
+    setTimeout(() => document.getElementById('m_email').focus(), 50);
+  }
+  function closeLogin() {
+    const m = document.getElementById('loginModal');
+    m.classList.add('hidden');
+    m.classList.remove('flex');
+    document.body.style.overflow = '';
+  }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeLogin(); });
+  function handleModalLogin(event) {
+    event.preventDefault();
+    document.getElementById('modalRedirectMsg').classList.remove('hidden');
+    const btn = document.getElementById('modalLoginBtn');
+    btn.disabled = true; btn.style.opacity = '0.7';
+    setTimeout(() => { window.location.href = APP_URL; }, 1200);
+    return false;
+  }
+  // توحيد رابط الدخول المباشر مع APP_URL
+  document.querySelectorAll('.app-direct-link').forEach(a => a.href = APP_URL);
+
+  function toggleFaq(button) {
+    const content = button.nextElementSibling;
+    const icon = button.querySelector('.faq-icon');
+    const isHidden = content.classList.contains('hidden');
+    document.querySelectorAll('#faq button + div').forEach(el => el.classList.add('hidden'));
+    document.querySelectorAll('#faq .faq-icon').forEach(ic => ic.style.transform = 'rotate(0deg)');
+    if (isHidden) { content.classList.remove('hidden'); icon.style.transform = 'rotate(180deg)'; }
+  }
+</script>
+<script src="script.js"></script>
+</body>
+</html>

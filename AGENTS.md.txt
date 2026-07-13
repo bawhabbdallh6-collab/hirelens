@@ -1,0 +1,50 @@
+AGENTS.md
+
+# HireLens Agent Instructions
+
+Project path:
+C:\Users\kfoco\S P\resume-screening\
+
+## Project Summary
+HireLens is a B2B SaaS resume screening system for companies.
+It uses:
+- Python
+- Streamlit dashboard
+- Supabase Database + Storage
+- Gmail API OAuth
+- Gemini as AI provider
+- Rule-based matching
+- Arabic RTL UI
+
+## Critical Rules
+- Do not rebuild the project from scratch.
+- Do not delete files unless explicitly asked.
+- Do not change `.env` secrets.
+- Do not print API keys or tokens.
+- Do not delete Supabase data unless explicitly asked.
+- Do not make Supabase Storage public.
+- Do not replace Gemini with Claude.
+- Do not change matching logic unless asked.
+- Do not edit the same file from multiple agents at the same time.
+
+## Current Priorities
+1. Fix broken UI/layout.
+2. Make login fields and add-job fields visible.
+3. Keep dashboard hidden before login.
+4. Keep Gmail auto scan fast.
+5. Show PDF resumes inside candidate profile.
+6. Improve Excel export design.
+7. Keep RTL correct everywhere.
+
+## Commands
+Run syntax check:
+python -m compileall src dashboard scripts
+
+Run dashboard:
+streamlit run dashboard/app.py
+
+Run Gmail pipeline:
+python src/pipeline.py
+
+Run Gmail watcher:
+python scripts/watch_gmail.py

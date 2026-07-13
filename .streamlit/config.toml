@@ -1,0 +1,16 @@
+# ثيم الداشبورد — HireLens Enterprise Design System
+[theme]
+base = "light"
+primaryColor = "#4F46E5"
+backgroundColor = "#F6F8FB"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#0F172A"
+borderColor = "#E2E8F0"
+font = "sans serif"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+# يطابق حد file_security.py (MAX_FILE_SIZE_BYTES) — دفاع إضافي عند الواجهة، وليس بديلًا عنه
+maxUploadSize = 15

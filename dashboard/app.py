@@ -1,0 +1,1421 @@
+"""داشبورد نظام فلترة السير الذاتية — Streamlit.
+
+التشغيل من مجلد المشروع:
+    streamlit run dashboard/app.py
+"""
+from __future__ import annotations
+
+import hmac
+import html as _html
+import sys
+import time
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+import streamlit.components.v1 as components
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+import config  # noqa: E402
+import extract_text  # noqa: E402
+import file_security  # noqa: E402
+import safe_log  # noqa: E402
+import storage  # noqa: E402
+
+st.set_page_config(page_title="HireLens — فلترة السير الذاتية", page_icon="🎯", layout="wide")
+
+# قياس أداء التشغيل (يُعرض فقط عند DEBUG_DASHBOARD=true — بلا PII)
+_PAGE_T0 = time.perf_counter()
+st.session_state["_dbg_timings"] = []
+
+
+def _dbg_record(label: str, ms: float) -> None:
+    if config.DEBUG_DASHBOARD:
+        st.session_state["_dbg_timings"].append((label, ms))
+
+
+# ستايل TalentFlow (مستخرج من تصميم Google Stitch) — RTL + بطاقات + badges
+_CSS_PATH = Path(__file__).resolve().parent / "styles.css"
+
+
+@st.cache_data(show_spinner=False)
+def _load_css(path: str) -> str:
+    p = Path(path)
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
+_css = _load_css(str(_CSS_PATH))
+if _css:
+    st.markdown(f"<style>{_css}</style>", unsafe_allow_html=True)
+else:  # احتياط إن حُذف ملف الستايل
+    st.markdown("""<style>
+      .stApp {direction: rtl;}
+      [data-testid="stSidebar"] {direction: rtl;}
+      th, td {text-align: right !important;}
+    </style>""", unsafe_allow_html=True)
+
+# إيقاف واضح إذا كانت مفاتيح Supabase غير معبأة (بدل traceback غامض)
+try:
+    config.check_required("SUPABASE_URL", "SUPABASE_SERVICE_KEY")
+except RuntimeError as e:
+    st.error(f"⚙️ {e}")
+    st.stop()
+
+
+# ---------- Guard موحّد: موقع عام قبل الدخول · داشبورد بعده ----------
+if not (config.DASHBOARD_USERNAME and config.DASHBOARD_PASSWORD):
+    st.error("⚙️ حماية الداشبورد غير مهيأة — أضف DASHBOARD_USERNAME و DASHBOARD_PASSWORD "
+             "إلى ملف .env ثم أعد تشغيل الداشبورد. لن تُعرض أي بيانات قبل ذلك.")
+    st.stop()
+
+if not st.session_state.get("authenticated"):
+    import public_site  # noqa: E402
+    # Streamlit 1.58: إن خلا أول تشغيل للجلسة من أي عنصر sidebar فلن يُركَّب أبدًا
+    # بعد الدخول. لا تستخدم st.empty() هنا — placeholder فارغ يُشذَّب أحيانًا ويسقط
+    # التركيب؛ عنصر markdown حقيقي (غير مرئي) يضمنه، وCSS الموقع العام يخفي الـ sidebar.
+    with st.sidebar:
+        st.markdown('<span style="display:none">.</span>', unsafe_allow_html=True)
+    public_site.render_public_site()
+    st.stop()   # لا يُعرض أي محتوى داشبورد ولا sidebar قبل تسجيل الدخول
+
+# تثبيت Sidebar الداشبورد فقط بعد تسجيل الدخول. نبقيها داخل flex flow الخاص
+# بـStreamlit كي يظل عرضها (القابل للتغيير) محجوزًا ولا يدخل المحتوى الرئيسي تحتها.
+# في RTL يجب عكس اتجاه حركة collapse الافتراضية حتى تخرج القائمة نحو يمين الشاشة.
+st.markdown("""
+<style>
+  section[data-testid="stSidebar"] {
+    position: sticky !important;
+    top: 0 !important;
+    right: 0 !important;
+    left: auto !important;
+    align-self: flex-start !important;
+    flex-shrink: 0 !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-height: 100vh !important;
+    max-height: 100dvh !important;
+  }
+
+  section[data-testid="stSidebar"] > div[data-testid="stSidebarContent"] {
+    height: 100% !important;
+    max-height: 100vh !important;
+    max-height: 100dvh !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+
+  /* Streamlit 1.58 يحرّك القائمة يسارًا افتراضيًا؛ في RTL نطويها إلى اليمين. */
+  section[data-testid="stSidebar"][aria-expanded="false"] {
+    transform: translateX(100%) !important;
+    overflow: hidden !important;
+  }
+
+  /* القائمة باقية في التدفق؛ هذا الحشو يضيف فجوة فقط ولا يكرر عرض القائمة. */
+  section[data-testid="stMain"] {
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+    padding-inline-start: clamp(.75rem, 1.5vw, 1.25rem) !important;
+  }
+
+  @media (max-width: 768px) {
+    section[data-testid="stMain"] {
+      /* ألغِ overlay الافتراضي عند فتح القائمة على شاشة ضيقة؛ الطي التلقائي يبقى فعالًا. */
+      position: relative !important;
+      top: auto !important;
+      right: auto !important;
+      bottom: auto !important;
+      left: auto !important;
+      padding-inline-start: .5rem !important;
+    }
+  }
+</style>
+""", unsafe_allow_html=True)
+
+STATUS_AR = {"new": "جديد", "suitable": "مناسب", "needs_review": "بحاجة مراجعة",
+             "rejected": "مرفوض", "contacted": "تم التواصل",
+             "interview": "مقابلة", "hired": "قبول"}
+STATUS_EN = {v: k for k, v in STATUS_AR.items()}
+
+# ألوان badges الحالات (مطابقة لدرجات تصميم Stitch)
+STATUS_BADGE = {"new": "sky", "suitable": "green", "needs_review": "amber", "rejected": "red",
+                "contacted": "indigo", "interview": "violet", "hired": "teal"}
+EMAIL_BADGES = {"processed": ("تمت المعالجة", "green"), "failed": ("فشل", "red"),
+                "pending": ("قيد الانتظار", "amber"), "duplicate": ("مكرر", "slate"),
+                "no_attachment": ("بدون مرفق", "slate"),
+                "unsupported_format": ("صيغة غير مدعومة", "slate"),
+                "skipped": ("تُجوهل (ليست سيرة)", "slate")}
+
+# ترجمة أنواع شروط الوظيفة إلى عربي (بدل عرضها خام مثل required_skill)
+REQ_TYPE_AR = {"required_skill": "المهارات المطلوبة", "preferred_skill": "المهارات المفضلة",
+               "certification": "الشهادات", "language": "اللغات",
+               "must_have": "الشروط الإلزامية", "nice_to_have": "شروط إضافية"}
+REQ_TYPE_BADGE = {"required_skill": "indigo", "preferred_skill": "sky", "certification": "teal",
+                  "language": "violet", "must_have": "red", "nice_to_have": "slate"}
+# ترتيب عرض الأنواع
+REQ_TYPE_ORDER = ["must_have", "required_skill", "preferred_skill",
+                  "certification", "language", "nice_to_have"]
+
+# التخصصات إلى عربي (بدل accounting / it_software الخام)
+SPEC_AR = {"accounting": "محاسبة", "sales": "مبيعات", "marketing": "تسويق",
+           "it_software": "تقنية - برمجيات", "it_infrastructure": "تقنية - بنية تحتية",
+           "hr": "موارد بشرية", "engineering": "هندسة", "operations": "عمليات",
+           "customer_service": "خدمة عملاء", "admin": "إدارية", "other": "أخرى"}
+
+# حالة الوظيفة إلى عربي + لون badge
+JOB_STATUS_AR = {"open": "مفتوحة", "paused": "موقوفة", "closed": "مغلقة"}
+JOB_STATUS_BADGE = {"open": "green", "paused": "amber", "closed": "slate"}
+
+
+def spec_ar(spec: str) -> str:
+    return SPEC_AR.get(spec, spec or "-")
+
+
+# ---------- مكوّنات العرض (HTML خالص — لا منطق) ----------
+def esc(v) -> str:
+    return _html.escape(str(v if v is not None else ""))
+
+
+def badge(text: str, kind: str) -> str:
+    return f'<span class="tf-badge {kind}">{esc(text)}</span>'
+
+
+def status_badge(status: str) -> str:
+    return badge(STATUS_AR.get(status, status or "-"), STATUS_BADGE.get(status, "slate"))
+
+
+def email_badge(status: str) -> str:
+    text, kind = EMAIL_BADGES.get(status, (status or "-", "slate"))
+    return badge(text, kind)
+
+
+def match_level_ar(score: float, hard_failed: bool = False) -> str:
+    if hard_failed or score < 40:
+        return "غير مناسب"
+    if score >= 75:
+        return "ترشيح قوي"
+    if score >= 60:
+        return "جيد"
+    return "بحاجة مراجعة"
+
+
+def score_color(score: float, hard_failed: bool = False) -> str:
+    if hard_failed or score < 40:
+        return "#b91c1c"
+    if score >= 75:
+        return "#059669"
+    if score >= 60:
+        return "#0284c7"
+    return "#b45309"
+
+
+def score_bar(score: float, hard_failed: bool = False) -> str:
+    color = score_color(score, hard_failed)
+    pct = max(0.0, min(100.0, float(score)))
+    return (f'<div class="tf-score"><div class="tf-score-track">'
+            f'<div class="tf-score-fill" style="width:{pct:.0f}%;background:{color}"></div></div>'
+            f'<span class="tf-score-num" style="color:{color}">{pct:.0f}%</span></div>')
+
+
+# حد أقصى للعرض المضمّن (base64 يزيد الحجم ~33%؛ فوقه نكتفي بزر التحميل)
+MAX_INLINE_PDF_MB = 12
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _fetch_resume_bytes(path: str) -> bytes:
+    """يُنزّل بايتات السيرة من التخزين الخاص (مُخزّن مؤقتًا 10 دقائق لتفادي التكرار)."""
+    return storage.download_file(path)
+
+
+# أقصى عدد صفحات تُعرض كصور في المعاينة
+MAX_PREVIEW_PAGES = 10
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _pdf_page_pngs(path: str, max_pages: int = MAX_PREVIEW_PAGES) -> tuple[list[bytes], int]:
+    """يحوّل صفحات PDF إلى صور PNG — يرجع (الصور, إجمالي الصفحات).
+
+    مُخزّن مؤقتًا حتى لا يُعاد التحويل مع كل تفاعل في الصفحة.
+    """
+    import fitz  # PyMuPDF — موجود أصلًا لاستخراج النصوص
+    pdf_bytes = _fetch_resume_bytes(path)
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        pages = [
+            doc.load_page(i).get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False).tobytes("png")
+            for i in range(min(len(doc), max_pages))
+        ]
+        return pages, len(doc)
+    finally:
+        doc.close()
+
+
+def render_pdf_pages(path: str, max_pages: int = MAX_PREVIEW_PAGES) -> None:
+    """الطريقة الأساسية للمعاينة: عرض صفحات PDF كصور داخل الصفحة.
+
+    لا تعتمد على iframe/base64 الذي قد يحظره Chrome — st.image يعمل دائمًا.
+    """
+    pages, total = _pdf_page_pngs(path, max_pages)
+    if total == 0:
+        st.warning("ملف PDF لا يحتوي على صفحات قابلة للعرض.")
+        return
+    st.caption(f"عدد الصفحات: {total}")
+    for i, png in enumerate(pages):
+        st.image(png, caption=f"صفحة {i + 1}", use_container_width=True)
+    if total > max_pages:
+        st.info(f"تم عرض أول {max_pages} صفحات فقط من أصل {total} صفحة — "
+                "استخدم «⬇️ تحميل السيرة» للملف الكامل.")
+
+
+def render_pdf_inline(pdf_bytes: bytes, height: int = 850) -> None:
+    """يعرض PDF داخل الصفحة كـ base64 (data URI) — يتجاوز حجب Chrome للـ iframe الخارجي."""
+    import base64
+    b64 = base64.b64encode(pdf_bytes).decode("utf-8")
+    html = (
+        f'<div style="width:100%;height:{height}px;border:1px solid #E2E8F0;'
+        f'border-radius:16px;overflow:hidden;background:#fff;">'
+        f'<object data="data:application/pdf;base64,{b64}" type="application/pdf" '
+        f'width="100%" height="100%">'
+        f'<embed src="data:application/pdf;base64,{b64}" type="application/pdf" '
+        f'width="100%" height="100%"/>'
+        f'</object></div>'
+    )
+    components.html(html, height=height + 24)
+
+
+def stat_card(icon: str, label: str, value, tone: str = "indigo",
+              accent: bool = False, pill: str = "") -> str:
+    pill_html = f'<span class="tf-pill">{esc(pill)}</span>' if (accent and pill) else ""
+    return (f'<div class="tf-stat{" accent" if accent else ""}">{pill_html}'
+            f'<div class="tf-icon {tone}"><span class="material-symbols-outlined">{icon}</span></div>'
+            f'<div class="tf-stat-label">{esc(label)}</div>'
+            f'<div class="tf-stat-value">{esc(value)}</div></div>')
+
+
+def page_head(title: str, sub: str = ""):
+    sub_html = f'<p class="tf-page-sub">{esc(sub)}</p>' if sub else ""
+    st.markdown(f'<div class="tf-page-head"><h1 class="tf-page-title">{esc(title)}</h1>{sub_html}</div>',
+                unsafe_allow_html=True)
+
+
+def empty_state(icon: str, title: str, sub: str = ""):
+    sub_html = f'<div class="tf-empty-sub">{esc(sub)}</div>' if sub else ""
+    st.markdown(f'<div class="tf-empty"><span class="material-symbols-outlined">{icon}</span>'
+                f'<div class="tf-empty-title">{esc(title)}</div>{sub_html}</div>',
+                unsafe_allow_html=True)
+
+
+@st.cache_resource
+def _db():
+    return storage.db()
+
+
+# =====================================================================
+# طبقة جلب البيانات المكاشة — كل قراءات Supabase للداشبورد تمر من هنا.
+# TTL قصيرة (15-30 ثانية) توازن بين السلاسة وحداثة البيانات، وأي عملية كتابة
+# تستدعي invalidate_data_caches() فتظهر النتيجة فورًا.
+# لا يُكاش هنا: signed URLs، الأسرار، حالة تسجيل الدخول.
+# =====================================================================
+def _timed_call(label: str, fn):
+    t0 = time.perf_counter()
+    result = fn()
+    _dbg_record(label, (time.perf_counter() - t0) * 1000)
+    return result
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def fetch_overview_data() -> dict:
+    """بيانات صفحة النظرة العامة في 3 استعلامات (كانت 7): العدادات + إحصائيات المجالات."""
+    db = _db()
+    cands = db.table("candidates").select(
+        "id, specialization, current_status").execute().data
+    jobs = db.table("jobs").select("id, status").execute().data
+    matches = db.table("candidate_job_matches").select(
+        "candidate_id, job_id, total_score").execute().data
+    open_ids = {j["id"] for j in jobs if j.get("status") == "open"}
+    return {
+        "n_candidates": len(cands),
+        "n_jobs": len(open_ids),
+        "n_new": sum(1 for c in cands if c.get("current_status") == "new"),
+        "n_strong": sum(1 for m in matches
+                        if float(m.get("total_score") or 0) >= config.STRONG_MATCH_THRESHOLD),
+        "candidates": cands,
+        "open_job_ids": list(open_ids),
+        "matches": matches,
+    }
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def fetch_recent_emails(limit: int = 10) -> list[dict]:
+    return _db().table("email_logs").select("*").order(
+        "created_at", desc=True).limit(limit).execute().data
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def fetch_jobs(status: str | None = None) -> list[dict]:
+    q = _db().table("jobs").select("*")
+    if status:
+        q = q.eq("status", status)
+    return q.order("created_at", desc=True).execute().data
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def fetch_job_match_counts() -> dict:
+    """استعلام واحد بدل استعلامي count لكل وظيفة: {job_id: (total, strong)}."""
+    rows = _db().table("candidate_job_matches").select("job_id, total_score").execute().data
+    counts: dict[str, list] = {}
+    for r in rows:
+        jid = r.get("job_id")
+        c = counts.setdefault(jid, [0, 0])
+        c[0] += 1
+        if float(r.get("total_score") or 0) >= 75:
+            c[1] += 1
+    return {k: tuple(v) for k, v in counts.items()}
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def fetch_job_requirements_cached(job_id: str) -> list[dict]:
+    return _db().table("job_requirements").select("*").eq("job_id", job_id).execute().data
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def fetch_job_matches(job_id: str) -> list[dict]:
+    return _db().table("candidate_job_matches").select(
+        "*, candidates(*)").eq("job_id", job_id).order("total_score", desc=True).execute().data
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def fetch_candidates_all() -> list[dict]:
+    return _db().table("candidates").select("*").order(
+        "first_seen_at", desc=True).execute().data
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def fetch_candidate(cid: str) -> dict | None:
+    rows = _db().table("candidates").select("*").eq("id", cid).execute().data
+    return rows[0] if rows else None
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def fetch_candidate_matches(cid: str) -> list[dict]:
+    return _db().table("candidate_job_matches").select("*, jobs(job_title)").eq(
+        "candidate_id", cid).order("total_score", desc=True).execute().data
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def fetch_candidate_resumes(cid: str) -> list[dict]:
+    return _db().table("resumes").select("*").eq("candidate_id", cid).order(
+        "received_date", desc=True).execute().data
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def fetch_candidate_history(cid: str) -> list[dict]:
+    return _db().table("candidate_status_history").select("*").eq(
+        "candidate_id", cid).order("changed_at", desc=True).execute().data
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def fetch_email_logs(limit: int = 50) -> list[dict]:
+    return _db().table("email_logs").select("*").order(
+        "created_at", desc=True).limit(limit).execute().data
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def fetch_failed_steps(email_log_ids: tuple[str, ...]) -> dict:
+    """استعلام واحد لكل خطوات الرسائل الفاشلة بدل استعلام لكل رسالة: {id: [steps]}."""
+    if not email_log_ids:
+        return {}
+    rows = _db().table("processing_logs").select("*").in_(
+        "email_log_id", list(email_log_ids)).order("created_at").execute().data
+    grouped: dict[str, list] = {}
+    for r in rows:
+        grouped.setdefault(r.get("email_log_id"), []).append(r)
+    return grouped
+
+
+DATA_FETCHERS = [
+    fetch_overview_data, fetch_recent_emails, fetch_jobs, fetch_job_match_counts,
+    fetch_job_requirements_cached, fetch_job_matches, fetch_candidates_all,
+    fetch_candidate, fetch_candidate_matches, fetch_candidate_resumes,
+    fetch_candidate_history, fetch_email_logs, fetch_failed_steps,
+]
+
+
+def invalidate_data_caches() -> None:
+    """يمسح كاش البيانات فقط (لا يلمس كاش ملفات PDF) — يُستدعى بعد أي كتابة."""
+    for fn in DATA_FETCHERS:
+        fn.clear()
+
+
+def tier_icon(score: float, hard_failed: bool = False) -> str:
+    if hard_failed:
+        return "🔴"
+    return "🟢" if score >= 75 else "🟡" if score >= 60 else "🟠" if score >= 40 else "🔴"
+
+
+# =====================================================================
+# كرت: مجالات المتقدمين ونسبة تطابقهم مع الوظائف (قراءة فقط — بلا AI)
+# =====================================================================
+def _field_match_level(pct: float) -> tuple[str, str, str]:
+    """يرجع (النص, لون النص, خلفية ناعمة) حسب مستوى التطابق."""
+    if pct >= 75:
+        return "تطابق قوي", "#16A34A", "#ECFDF3"
+    if pct >= 50:
+        return "تطابق متوسط", "#D97706", "#FFF7ED"
+    return "تطابق ضعيف", "#DC2626", "#FEF2F2"
+
+
+def _field_match_stats(cands: list[dict], open_ids: set, matches: list[dict]) -> list[dict]:
+    """يجمع المرشحين حسب التخصص ويحسب متوسط أفضل تطابق مع الوظائف المفتوحة فقط.
+
+    يستقبل البيانات جاهزة (من fetch_overview_data المكاشة) بدل استعلامها بنفسه —
+    لا استدعاء Gemini، لا إعادة تحليل، لا مطابقة جديدة. متوسط المجال = متوسط
+    (أفضل درجة تطابق لكل مرشح مع وظيفة مفتوحة) عبر مرشحي المجال الذين لديهم مطابقة.
+    """
+    # أفضل درجة تطابق لكل مرشح مع أي وظيفة مفتوحة
+    best: dict[str, float] = {}
+    for m in matches:
+        if m.get("job_id") in open_ids:
+            s = float(m.get("total_score") or 0)
+            cid = m.get("candidate_id")
+            if s > best.get(cid, -1.0):
+                best[cid] = s
+
+    counts: dict[str, int] = {}
+    scores: dict[str, list] = {}
+    for c in cands:
+        spec = c.get("specialization") or "other"
+        counts[spec] = counts.get(spec, 0) + 1
+        if c["id"] in best:
+            scores.setdefault(spec, []).append(best[c["id"]])
+
+    fields = []
+    for spec, cnt in counts.items():
+        sc = scores.get(spec, [])
+        fields.append({
+            "spec": spec,
+            "label": spec_ar(spec),
+            "count": cnt,
+            "avg": (sum(sc) / len(sc)) if sc else 0.0,
+            "has_match": bool(sc),
+        })
+    # الأعلى تطابقًا أولًا، ثم الأكثر متقدمين عند التساوي
+    fields.sort(key=lambda f: (f["avg"], f["count"]), reverse=True)
+    return fields
+
+
+def render_field_match_card(cands: list[dict], open_ids: set, matches: list[dict]) -> None:
+    """يعرض كرت المجالات كقائمة أشرطة أفقية رسمية + ملخص أعلى/أضعف مجال + Legend."""
+    fields = _field_match_stats(cands, open_ids, matches)
+    matched = [f for f in fields if f["has_match"]]
+    if not fields or not matched:
+        empty_state("insights", "لا توجد بيانات مطابقة كافية حتى الآن",
+                    "ستظهر مجالات المتقدمين ومتوسط تطابقهم بعد مطابقتهم مع وظائف مفتوحة")
+        return
+
+    rows_html = []
+    for f in fields:
+        pct = max(0.0, min(100.0, f["avg"]))
+        _lvl, color, soft = _field_match_level(pct)
+        rows_html.append(
+            '<div class="tf-fm-row">'
+            f'<div class="tf-fm-name"><span class="tf-fm-dot" style="background:{color}"></span>'
+            f'{esc(f["label"])}</div>'
+            '<div class="tf-fm-bar"><div class="tf-fm-track">'
+            f'<div class="tf-fm-fill" style="width:{pct:.0f}%;background:{color}"></div></div></div>'
+            f'<div class="tf-fm-pct" style="color:{color}">{pct:.0f}%</div>'
+            f'<div class="tf-fm-count">{f["count"]} متقدمين</div>'
+            '</div>')
+
+    top, weak = matched[0], matched[-1]
+    _t, top_color, top_soft = _field_match_level(top["avg"])
+    _w, weak_color, weak_soft = _field_match_level(weak["avg"])
+    summary_html = (
+        '<div class="tf-fm-summary">'
+        f'<div class="tf-fm-sum" style="background:{weak_soft};border-color:{weak_color}22">'
+        '<div class="tf-fm-sum-label">أضعف مجال تطابقًا</div>'
+        f'<div class="tf-fm-sum-field">{esc(weak["label"])}</div>'
+        f'<div class="tf-fm-sum-pct" style="color:{weak_color}">{weak["avg"]:.0f}%</div></div>'
+        f'<div class="tf-fm-sum" style="background:{top_soft};border-color:{top_color}22">'
+        '<div class="tf-fm-sum-label">أعلى مجال تطابقًا</div>'
+        f'<div class="tf-fm-sum-field">{esc(top["label"])}</div>'
+        f'<div class="tf-fm-sum-pct" style="color:{top_color}">{top["avg"]:.0f}%</div></div>'
+        '</div>')
+    legend_html = (
+        '<div class="tf-fm-legend">'
+        '<span><i style="background:#16A34A"></i>تطابق قوي (≥75%)</span>'
+        '<span><i style="background:#D97706"></i>تطابق متوسط (50% - 74%)</span>'
+        '<span><i style="background:#DC2626"></i>تطابق ضعيف (&lt;50%)</span>'
+        '</div>')
+
+    st.markdown(
+        '<div class="tf-fm-card">'
+        '<div class="tf-fm-head">'
+        '<div class="tf-fm-title">مجالات المتقدمين ونسبة تطابقهم مع الوظائف</div>'
+        '<div class="tf-fm-sub">عرض عدد المتقدمين ومتوسط نسبة التوافق حسب المجال</div>'
+        '</div>'
+        '<div class="tf-fm-cols"><span class="tf-fm-col-count">عدد المتقدمين</span>'
+        '<span class="tf-fm-col-bar">متوسط نسبة التطابق</span>'
+        '<span class="tf-fm-col-name">المجال</span></div>'
+        f'<div class="tf-fm-rows">{"".join(rows_html)}</div>'
+        f'{summary_html}{legend_html}'
+        '</div>',
+        unsafe_allow_html=True)
+
+
+# =====================================================================
+# الصفحات
+# =====================================================================
+def page_overview():
+    page_head("نظرة عامة", "تابع أداء التوظيف ومؤشرات الفلترة الذكية")
+
+    # ---- سحب السير من الإيميل الآن (دورة pipeline واحدة) ----
+    s = st.session_state.pop("pull_summary", None)
+    if s:
+        skipped = s["skipped_not_cv"] + s["duplicates"] + s["already"]
+        st.success(f"اكتمل السحب: فُحص {s['messages_checked']} إيميل · اكتُشف {s['possible_cvs']} سيرة محتملة · "
+                   f"حُفظ {s['saved']} مرشح · أُنشئت/حُدّثت {s['matches']} مطابقة · "
+                   f"تُجوهل {skipped} · فشل {s['failed']} — في {s['elapsed_sec']} ثانية")
+    pull_col, _ = st.columns([1.4, 2.6])
+    if pull_col.button("📥 سحب السير من الإيميل الآن", use_container_width=True, key="pull_now"):
+        with st.status("جاري سحب السير من Gmail ومعالجتها...", expanded=False) as sbox:
+            try:
+                import pipeline
+                st.session_state["pull_summary"] = pipeline.run_once()
+                sbox.update(label="اكتمل السحب", state="complete")
+            except Exception as e:
+                sbox.update(label="فشل السحب", state="error")
+                st.error(f"تعذّر السحب [{safe_log.safe_error(e)}] — راجع سجل النظام.\n\n"
+                        "يمكنك التشغيل يدويًا من الترمنال: python src/pipeline.py")
+                st.stop()
+        invalidate_data_caches()
+        st.rerun()  # لتحديث الإحصائيات والجدول بالأرقام الجديدة
+
+    st.markdown('<div class="tf-gap-sm"></div>', unsafe_allow_html=True)
+    ov = _timed_call("fetch_overview_data", fetch_overview_data)
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.markdown(stat_card("group", "إجمالي المرشحين", ov["n_candidates"], "indigo"), unsafe_allow_html=True)
+    c2.markdown(stat_card("work", "وظائف مفتوحة", ov["n_jobs"], "orange"), unsafe_allow_html=True)
+    c3.markdown(stat_card("person_add", "مرشحون جدد", ov["n_new"], "teal"), unsafe_allow_html=True)
+    c4.markdown(stat_card("star", f"مطابقات قوية (≥{config.STRONG_MATCH_THRESHOLD:.0f})", ov["n_strong"],
+                          accent=True, pill="AI Matching"), unsafe_allow_html=True)
+
+    st.write("")
+    render_field_match_card(ov["candidates"], set(ov["open_job_ids"]), ov["matches"])
+
+    st.write("")
+    recent = _timed_call("fetch_recent_emails", lambda: fetch_recent_emails(10))
+    if recent:
+        rows_html = "".join(
+            f"<tr><td style='font-weight:600'>{esc(safe_log.mask_email(r.get('sender_email')))}</td>"
+            f"<td class='tf-td-muted'>{esc(safe_log.mask_subject(r.get('subject')))}</td>"
+            f"<td>{email_badge(r.get('processing_status'))}</td>"
+            f"<td class='tf-td-muted'>{esc(str(r.get('received_at') or '')[:16].replace('T', ' '))}</td></tr>"
+            for r in recent)
+        st.markdown(
+            '<div class="tf-table-wrap"><div class="tf-table-head">آخر السير الواردة</div>'
+            '<table class="tf-table"><thead><tr>'
+            '<th>المرسل</th><th>الموضوع</th><th>الحالة</th><th>تاريخ الاستلام</th>'
+            f'</tr></thead><tbody>{rows_html}</tbody></table></div>',
+            unsafe_allow_html=True)
+    else:
+        empty_state("mail", "لا توجد رسائل بعد", "شغّل الـ pipeline لسحب السير من Gmail")
+
+
+def page_jobs():
+    db = _db()
+    page_head("الوظائف", "إدارة الوظائف المفتوحة ومتابعة مرشحيها")
+
+    # رسالة نجاح إضافة الوظيفة + المطابقة التلقائية (تظهر بعد rerun)
+    msg = st.session_state.pop("job_added_msg", None)
+    if msg:
+        st.success(msg)
+
+    with st.expander("إضافة وظيفة جديدة", expanded=False):
+        with st.form("add_job"):
+            # --- 1) معلومات الوظيفة ---
+            with st.container(border=True, key="form_section_job_info"):
+                st.markdown('<div class="tf-form-card-title">معلومات الوظيفة</div>',
+                            unsafe_allow_html=True)
+                c1, c2 = st.columns(2, gap="large")
+                title = c1.text_input("المسمى الوظيفي *", placeholder="مثال: مهندس ميكانيكي")
+                spec = c2.selectbox("التخصص المطلوب *", config.SPECIALIZATIONS,
+                                    format_func=spec_ar)
+                c1, c2, c3 = st.columns(3, gap="large")
+                location = c1.text_input("المدينة", placeholder="مثال: الرياض")
+                dept = c2.text_input("القسم", placeholder="مثال: الصيانة")
+                status_new = c3.selectbox(
+                    "حالة الوظيفة", ["open", "paused", "closed"],
+                    format_func=lambda s: JOB_STATUS_AR.get(s, s),
+                    help="المغلقة أو الموقوفة لا تدخل في مطابقة المرشحين الجدد")
+
+            st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
+
+            # --- 2) متطلبات المرشح ---
+            with st.container(border=True, key="form_section_candidate_requirements"):
+                st.markdown('<div class="tf-form-card-title">متطلبات المرشح</div>',
+                            unsafe_allow_html=True)
+                min_col, max_col = st.columns(2, gap="large")
+                min_years = min_col.number_input(
+                    "الحد الأدنى لسنوات الخبرة",
+                    min_value=0, max_value=40, value=0, step=1, format="%d",
+                    key="job_min_years")
+                min_col.caption("مثال: 5 يعني قبول المرشحين من 5 سنوات خبرة فأكثر.")
+                max_years = max_col.number_input(
+                    "الحد الأعلى لسنوات الخبرة - اختياري",
+                    min_value=0, max_value=40, value=None, step=1, format="%d",
+                    placeholder="بدون حد أعلى", key="job_max_years")
+
+                req_skills = st.text_area(
+                    "المهارات المطلوبة *", placeholder="مثال: Excel, إعداد الميزانيات, التقارير",
+                    help="اكتب المهارات مفصولة بفاصلة")
+                c1, c2 = st.columns(2, gap="large")
+                certs = c1.text_area(
+                    "الشهادات", placeholder="مثال: SOCPA, PMP, هيئة المهندسين",
+                    help="اكتب الشهادات مفصولة بفاصلة")
+                langs = c2.text_area(
+                    "اللغات", placeholder="مثال: Arabic: fluent, English: intermediate",
+                    help="اكتب اللغة والمستوى، مفصولين بفاصلة")
+
+                st.markdown('<div class="tf-form-hint">متطلبات إضافية اختيارية</div>',
+                            unsafe_allow_html=True)
+                c1, c2 = st.columns(2, gap="large")
+                pref_skills = c1.text_area(
+                    "المهارات المفضلة", placeholder="مثال: Power BI, SAP, القيادة",
+                    help="مهارات اختيارية تمنح المرشح أفضلية")
+                must = c2.text_area(
+                    "الشروط الإلزامية", placeholder="مثال: خبرة في المقاولات, الإقامة في الرياض",
+                    help="عدم تحقق شرط إلزامي يخفض تقييم المرشح — افصل الشروط بفاصلة")
+
+            st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
+
+            # --- 3) الراتب والملاحظات ---
+            with st.container(border=True, key="form_section_salary_notes"):
+                st.markdown('<div class="tf-form-card-title">الراتب والملاحظات</div>',
+                            unsafe_allow_html=True)
+                c1, c2 = st.columns(2, gap="large")
+                sal_min = c1.number_input("الراتب من (ر.س)", 0, 100000, 0, step=500)
+                sal_max = c2.number_input("الراتب إلى (ر.س)", 0, 100000, 0, step=500)
+                description = st.text_area(
+                    "ملاحظات داخلية أو تفاصيل إضافية",
+                    placeholder="اكتب تفاصيل الوظيفة أو أي ملاحظات إضافية هنا...")
+
+            st.markdown('<div class="tf-gap-sm"></div>', unsafe_allow_html=True)
+            submitted = st.form_submit_button("إضافة الوظيفة", type="primary",
+                                              use_container_width=True)
+            if submitted:
+                if not title.strip():
+                    st.error("المسمى الوظيفي مطلوب")
+                else:
+                    base = {
+                        "job_title": title.strip(), "department": dept.strip() or None,
+                        "required_specialization": spec,
+                        "minimum_years_experience": min_years,
+                        "location": location.strip() or None,
+                        "salary_min": sal_min or None, "salary_max": sal_max or None,
+                        "status": status_new,
+                    }
+                    # حقول اختيارية تُحفظ فقط إذا كانت أعمدتها مُهيأة في قاعدة البيانات
+                    # (راجع migrations/add_job_optional_fields.sql) — بلا كسر التصدير إن لم تكن.
+                    extra = {}
+                    if max_years is not None:
+                        extra["maximum_years_experience"] = max_years
+                    if description.strip():
+                        extra["description"] = description.strip()
+                    try:
+                        job = db.table("jobs").insert({**base, **extra}).execute().data[0]
+                    except Exception:
+                        job = db.table("jobs").insert(base).execute().data[0]
+                    reqs = []
+                    for t, txt in [("required_skill", req_skills), ("preferred_skill", pref_skills),
+                                   ("certification", certs), ("must_have", must)]:
+                        for v in [x.strip() for x in (txt or "").replace("\n", ",").split(",") if x.strip()]:
+                            reqs.append({"job_id": job["id"], "type": t, "value": v})
+                    for pair in [x.strip() for x in (langs or "").replace("\n", ",").split(",") if x.strip()]:
+                        lang, _, lvl = pair.partition(":")
+                        reqs.append({"job_id": job["id"], "type": "language",
+                                     "value": lang.strip(), "level": (lvl or "intermediate").strip()})
+                    if reqs:
+                        db.table("job_requirements").insert(reqs).execute()
+                    # مطابقة فورية للمرشحين الحاليين مع الوظيفة الجديدة (rule-based فقط — لا Gemini)
+                    # الوظائف المغلقة/الموقوفة لا يُطابق عليها (تُرجع الدالة not_open)
+                    rm = storage.rematch_existing_candidates_for_job(job["id"])
+                    matched_note = (f" — وتمت مطابقة {rm['matched']} مرشح حالي معها "
+                                    f"({rm['strong']} ترشيح قوي)") if rm.get("status") == "ok" else ""
+                    st.session_state["job_added_msg"] = f"أُضيفت وظيفة: {title.strip()}{matched_note}"
+                    invalidate_data_caches()
+                    st.rerun()
+
+    st.write("")
+    status_f = st.radio("الحالة", ["open", "paused", "closed"], horizontal=True,
+                        format_func={"open": "مفتوحة", "paused": "موقوفة", "closed": "مغلقة"}.get)
+    jobs = _timed_call("fetch_jobs", lambda: fetch_jobs(status_f))
+    if not jobs:
+        empty_state("work_off", "لا توجد وظائف بهذه الحالة",
+                    "أضف وظيفة جديدة من النموذج بالأعلى")
+        return
+    match_counts = _timed_call("fetch_job_match_counts", fetch_job_match_counts)
+    for job in jobs:
+        matches, strong = match_counts.get(job["id"], (0, 0))
+        with st.container(border=True, key=f"tfcard_job_{job['id']}"):
+            c1, c2, c3, c4 = st.columns([3.4, 2.6, 2.4, 1], gap="medium")
+            c1.markdown(
+                f"<div style='font-weight:700;font-size:16px;line-height:1.4;overflow-wrap:break-word'>"
+                f"{esc(job['job_title'])} {badge(JOB_STATUS_AR.get(job.get('status'), ''), JOB_STATUS_BADGE.get(job.get('status'), 'slate'))}</div>"
+                f"<div class='tf-td-muted' style='font-size:13px;margin-top:4px;overflow-wrap:break-word'>"
+                f"{esc(job.get('department') or '—')} · {esc(spec_ar(job.get('required_specialization')))}</div>",
+                unsafe_allow_html=True)
+            c2.markdown(
+                "<div class='tf-td-muted' style='font-size:13px;padding-top:6px;overflow-wrap:break-word'>"
+                f"<span class='material-symbols-outlined' style='font-size:16px;vertical-align:-3px'>location_on</span> "
+                f"{esc(job.get('location') or '-')} &nbsp;·&nbsp; "
+                f"خبرة {esc(job.get('minimum_years_experience'))}+ سنوات</div>",
+                unsafe_allow_html=True)
+            c3.markdown(
+                f"<div style='padding-top:6px;line-height:2'>{badge(f'{matches} مرشح', 'slate')} "
+                f"{badge(f'{strong} ترشيح قوي', 'green')}</div>",
+                unsafe_allow_html=True)
+            if c4.button("فتح", key=f"open_{job['id']}", use_container_width=True):
+                st.session_state["selected_job"] = job["id"]
+                st.session_state["page"] = "تفاصيل وظيفة"
+                st.rerun()
+
+
+def page_job_details():
+    db = _db()
+    page_head("تفاصيل الوظيفة والمرشحون", "اختر وظيفة لعرض مرشحيها مرتبين حسب درجة التوافق")
+    jobs = _timed_call("fetch_jobs(all)", lambda: fetch_jobs(None))
+    if not jobs:
+        empty_state("work_off", "لا توجد وظائف بعد", "أضف وظيفة أولًا من صفحة الوظائف")
+        return
+    options = {f"{j['job_title']} — {JOB_STATUS_AR.get(j['status'], j['status'])}": j["id"]
+               for j in jobs}
+    default_idx = 0
+    if st.session_state.get("selected_job"):
+        ids = list(options.values())
+        if st.session_state["selected_job"] in ids:
+            default_idx = ids.index(st.session_state["selected_job"])
+    st.markdown('<div class="tf-gap-lg"></div>', unsafe_allow_html=True)
+    sel = st.selectbox("اختر الوظيفة", list(options.keys()), index=default_idx)
+    job_id = options[sel]
+    job = next(j for j in jobs if j["id"] == job_id)
+    job_status = job.get("status") or "open"
+
+    # ---- بطاقة معلومات الوظيفة + التحكم بالحالة ----
+    st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
+    with st.container(border=True, key="tfcard_jobinfo"):
+        info_col, ctrl_col = st.columns([2.4, 1.6], gap="large")
+        info_col.markdown(
+            f"<div style='font-weight:700;font-size:19px;line-height:1.5;overflow-wrap:break-word'>"
+            f"{esc(job['job_title'])} "
+            f"{badge(JOB_STATUS_AR.get(job_status, ''), JOB_STATUS_BADGE.get(job_status, 'slate'))}</div>"
+            f"<div class='tf-td-muted' style='font-size:13.5px;margin-top:8px;line-height:1.9;overflow-wrap:break-word'>"
+            f"<span class='material-symbols-outlined' style='font-size:16px;vertical-align:-3px'>badge</span> "
+            f"{esc(job.get('department') or '—')} · {esc(spec_ar(job.get('required_specialization')))}<br>"
+            f"<span class='material-symbols-outlined' style='font-size:16px;vertical-align:-3px'>location_on</span> "
+            f"{esc(job.get('location') or '-')} &nbsp;·&nbsp; خبرة {esc(job.get('minimum_years_experience'))}+ سنوات</div>",
+            unsafe_allow_html=True)
+        with ctrl_col:
+            new_js = st.selectbox("حالة الوظيفة", list(JOB_STATUS_AR.keys()),
+                                  index=list(JOB_STATUS_AR.keys()).index(job_status),
+                                  format_func=lambda s: JOB_STATUS_AR.get(s, s),
+                                  key=f"jobstatus_{job_id}",
+                                  help="إغلاق الوظيفة يوقف مطابقة أي مرشحين جدد عليها (لن يُستهلك رصيد الذكاء الاصطناعي).")
+            if new_js != job_status:
+                storage.set_job_status(job_id, new_js)
+                if new_js == "closed":
+                    st.success("تم إغلاق الوظيفة، ولن يتم مطابقة مرشحين جدد عليها.")
+                elif new_js == "open" and job_status == "closed":
+                    st.success("تمت إعادة فتح الوظيفة، وستُطابق المرشحون الجدد عليها.")
+                invalidate_data_caches()
+                st.rerun()
+            if job_status == "closed":
+                if st.button("↩️ إعادة فتح الوظيفة", key=f"reopen_{job_id}", use_container_width=True):
+                    storage.set_job_status(job_id, "open")
+                    invalidate_data_caches()
+                    st.rerun()
+            if job_status == "open":
+                if st.button("🔁 مطابقة المرشحين الحاليين مع هذه الوظيفة",
+                             key=f"rematch_{job_id}", use_container_width=True,
+                             help="يعيد حساب التوافق لكل المرشحين المحفوظين مع هذه الوظيفة — "
+                                  "بدون أي استهلاك للذكاء الاصطناعي."):
+                    with st.spinner("جاري مطابقة المرشحين الحاليين..."):
+                        rm = storage.rematch_existing_candidates_for_job(job_id)
+                    st.session_state["rematch_msg"] = (
+                        f"تمت مطابقة المرشحين الحاليين مع الوظيفة. "
+                        f"({rm['matched']} مرشح — {rm['strong']} ترشيح قوي)")
+                    invalidate_data_caches()
+                    st.rerun()
+
+    rmsg = st.session_state.pop("rematch_msg", None)
+    if rmsg:
+        st.success(rmsg)
+
+    if job_status != "open":
+        st.info("ℹ️ هذه الوظيفة غير مفتوحة — لن تُحسب لها مطابقات جديدة. "
+                "المرشحون السابقون يبقون ظاهرين للمراجعة أدناه.")
+
+    # ---- شروط الوظيفة كـ badges منظمة حسب النوع ----
+    st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
+    reqs = _timed_call("fetch_job_requirements", lambda: fetch_job_requirements_cached(job_id))
+    with st.expander("📋 شروط الوظيفة", expanded=True):
+        if not reqs:
+            st.caption("لا شروط مسجّلة لهذه الوظيفة.")
+        else:
+            grouped: dict[str, list] = {}
+            for r in reqs:
+                grouped.setdefault(r.get("type"), []).append(r)
+            for t in REQ_TYPE_ORDER:
+                items = grouped.get(t)
+                if not items:
+                    continue
+                chips = " ".join(
+                    badge(r["value"] + (f" — {r['level']}" if r.get("level") else ""),
+                          REQ_TYPE_BADGE.get(t, "slate"))
+                    for r in items)
+                st.markdown(
+                    f"<div style='margin-bottom:12px'>"
+                    f"<div style='font-weight:700;font-size:13.5px;margin-bottom:6px'>{esc(REQ_TYPE_AR.get(t, t))}</div>"
+                    f"<div style='line-height:2.1'>{chips}</div></div>",
+                    unsafe_allow_html=True)
+
+    matches = _timed_call("fetch_job_matches", lambda: fetch_job_matches(job_id))
+    if not matches:
+        st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
+        empty_state("group_off", "لا مرشحين بعد لهذه الوظيفة",
+                    "شغّل الـ pipeline أو ارفع سيرة يدويًا" if job_status == "open"
+                    else "هذه الوظيفة مغلقة ولم يُطابَق عليها مرشحون")
+        return
+
+    # ---- تصدير Excel عند الطلب فقط (لا يُبنى تلقائيًا مع كل rerun) ----
+    st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
+    xlsx_key = f"xlsx_{job_id}"
+    prep_col, dl_col, _sp = st.columns([1, 1, 1])
+    if prep_col.button("📊 تجهيز تقرير Excel", use_container_width=True, key=f"xlsx_prep_{job_id}"):
+        import excel_export
+        with st.spinner("جاري تجهيز التقرير..."):
+            # اسم أحدث سيرة لكل مرشح (لعمود "اسم ملف السيرة" في التقرير)
+            cand_ids = [c["id"] for c in
+                        (m.get("candidates") or {} for m in matches) if c.get("id")]
+            resume_names: dict[str, str] = {}
+            if cand_ids:
+                try:
+                    rows_rn = db.table("resumes").select("candidate_id, file_name").eq(
+                        "is_latest", True).in_("candidate_id", cand_ids).execute().data
+                    resume_names = {r["candidate_id"]: r["file_name"] for r in rows_rn}
+                except Exception:
+                    pass  # عمود اسم الملف اختياري — لا يكسر التصدير
+            export_cands = []
+            for m in matches:
+                cand = m.get("candidates") or {}
+                if cand.get("id"):
+                    cand["resume_file_name"] = resume_names.get(cand["id"])
+                export_cands.append(cand)
+            # لا تراكم تقارير قديمة في الذاكرة — نحتفظ بتقرير الوظيفة الحالية فقط
+            for k in [k for k in st.session_state if str(k).startswith("xlsx_") and k != xlsx_key]:
+                del st.session_state[k]
+            st.session_state[xlsx_key] = excel_export.create_candidates_excel_report(
+                job, export_cands, matches)
+    if st.session_state.get(xlsx_key):
+        import excel_export
+        dl_col.download_button("⬇️ تحميل التقرير", data=st.session_state[xlsx_key],
+                               file_name=excel_export.report_filename(job),
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                               use_container_width=True, key=f"xlsx_dl_{job_id}")
+
+    # الفلاتر داخل form: لا rerun إلا عند "تطبيق الفلاتر" — والفلترة محلية بلا استعلام جديد
+    st.markdown('<div class="tf-gap-lg"></div>', unsafe_allow_html=True)
+    applied = st.session_state.get("job_detail_filters", {})
+    with st.container(border=True, key="filter_job_results"):
+        with st.form("job_detail_filter_form", border=False):
+            st.markdown('<div class="tf-form-card-title">تصفية النتائج</div>',
+                        unsafe_allow_html=True)
+            c1, c2, c3 = st.columns(3, gap="large")
+            min_score = c1.number_input(
+                "الحد الأدنى لنسبة التوافق",
+                min_value=0, max_value=100, value=int(applied.get("min_score", 0)),
+                step=1, format="%d")
+            status_filter = c2.multiselect("حالة المرشح", list(STATUS_AR.values()),
+                                           default=applied.get("status", []))
+            city_filter = c3.text_input("المدينة تحتوي", value=applied.get("city", ""))
+            b1, b2, _b3 = st.columns([1, 1, 2])
+            if b1.form_submit_button("تطبيق الفلاتر", type="primary", use_container_width=True):
+                st.session_state["job_detail_filters"] = {
+                    "min_score": min_score, "status": status_filter, "city": city_filter}
+                st.rerun()
+            if b2.form_submit_button("مسح الفلاتر", use_container_width=True):
+                st.session_state.pop("job_detail_filters", None)
+                st.rerun()
+    applied = st.session_state.get("job_detail_filters", {})
+    min_score = applied.get("min_score", 0)
+    status_filter = applied.get("status", [])
+    city_filter = applied.get("city", "")
+
+    def _match_row(m) -> bool:
+        c = m.get("candidates") or {}
+        if m["total_score"] < min_score:
+            return False
+        if status_filter and STATUS_AR.get(c.get("current_status"), "") not in status_filter:
+            return False
+        if city_filter and city_filter.strip() not in str(c.get("city") or ""):
+            return False
+        return True
+
+    filtered = [m for m in matches if _match_row(m)]
+
+    # Pagination: عرض دفعات صغيرة بدل كل المرشحين دفعة واحدة
+    st.markdown('<div class="tf-gap-lg"></div>', unsafe_allow_html=True)
+    pg_col1, pg_col2, pg_col3 = st.columns([1, 1, 2])
+    page_size = pg_col1.selectbox("عدد النتائج بالصفحة", [25, 50, 100], index=0,
+                                  key="jd_page_size")
+    n_pages = max(1, (len(filtered) + page_size - 1) // page_size)
+    page_no = int(st.session_state.get("jd_page_no", 1))
+    page_no = min(max(1, page_no), n_pages)
+    if pg_col2.button("◀ السابق", disabled=page_no <= 1, key="jd_prev", use_container_width=True):
+        st.session_state["jd_page_no"] = page_no - 1
+        st.rerun()
+    if pg_col3.button("التالي ▶", disabled=page_no >= n_pages, key="jd_next"):
+        st.session_state["jd_page_no"] = page_no + 1
+        st.rerun()
+    start = (page_no - 1) * page_size
+    page_rows = filtered[start:start + page_size]
+
+    for m in page_rows:
+        c = m.get("candidates") or {}
+        icon = tier_icon(m["total_score"], m["hard_filter_failed"])
+        with st.container(border=True, key=f"tfcard_cand_{m['id']}"):
+            c1, c2, c3, c4 = st.columns([3, 1, 2, 2], gap="medium")
+            c1.markdown(f"{icon} **{c.get('full_name')}** — {c.get('job_title') or c.get('specialization')}")
+            c2.metric("التوافق", f"{m['total_score']:.0f}")
+            c3.write(f"📍 {c.get('city') or '-'} | خبرة {c.get('years_of_experience') or '?'} سنة")
+            new_status = c4.selectbox("الحالة", list(STATUS_AR.values()),
+                                      index=list(STATUS_AR.keys()).index(c.get("current_status", "new")),
+                                      key=f"st_{m['id']}")
+            if STATUS_EN[new_status] != c.get("current_status"):
+                db.table("candidates").update({"current_status": STATUS_EN[new_status]}).eq("id", c["id"]).execute()
+                st.toast(f"تغيّرت حالة {c.get('full_name')} إلى {new_status}")
+                invalidate_data_caches()
+                st.rerun()
+            with st.expander("سبب الترشيح / الاستبعاد"):
+                st.text(m.get("explanation_ar") or "")
+                if st.button("📄 فتح الملف الشخصي", key=f"prof_{m['id']}"):
+                    st.session_state["selected_candidate"] = c["id"]
+                    st.session_state["page"] = "ملف مرشح"
+                    st.rerun()
+        st.markdown('<div class="tf-gap-sm"></div>', unsafe_allow_html=True)
+    _dbg_record("rows_shown(job_details)", len(page_rows))
+    st.caption(f"عرض {start + 1 if page_rows else 0}–{start + len(page_rows)} "
+               f"من {len(filtered)} مرشح مطابق للفلاتر (الإجمالي {len(matches)}) — "
+               f"صفحة {page_no}/{n_pages}")
+
+
+def page_candidates():
+    page_head("المرشحون", "قائمة كل المرشحين مع البحث والتصفية")
+    rows = _timed_call("fetch_candidates_all", fetch_candidates_all)
+    if not rows:
+        st.info("لا مرشحين بعد.")
+        return
+
+    # الفلاتر داخل form: لا rerun أثناء الكتابة — التطبيق عند الضغط فقط، والفلترة محلية
+    applied = st.session_state.get("cand_filters", {})
+    spec_options = sorted({r.get("specialization") for r in rows if r.get("specialization")})
+    with st.container(border=True, key="filter_results"):
+        with st.form("cand_filter_form", border=False):
+            st.markdown('<div class="tf-form-card-title">تصفية النتائج</div>',
+                        unsafe_allow_html=True)
+            c1, c2, c3 = st.columns(3, gap="large")
+            q = c1.text_input("بحث", value=applied.get("q", ""),
+                              placeholder="الاسم أو البريد أو الجوال")
+            spec = c2.multiselect("التخصص", spec_options, default=applied.get("spec", []))
+            city = c3.text_input("المدينة", value=applied.get("city", ""),
+                                 placeholder="اكتب اسم المدينة")
+            c1, c2, c3 = st.columns(3, gap="large")
+            status = c1.multiselect("الحالة", list(STATUS_AR.values()),
+                                    default=applied.get("status", []))
+            exp_min = c2.number_input(
+                "الحد الأدنى للخبرة",
+                min_value=0, max_value=40, value=int(applied.get("exp_min", 0)),
+                step=1, format="%d",
+                help="مثال: 5 يعني عرض المرشحين من 5 سنوات خبرة فأكثر.",
+                key="candidate_exp_min")
+            skill_q = c3.text_input("مهارة تحتوي", value=applied.get("skill_q", ""),
+                                    placeholder="مثال: Excel")
+            b1, b2, _b3 = st.columns([1, 1, 2])
+            if b1.form_submit_button("تطبيق الفلاتر", type="primary", use_container_width=True):
+                st.session_state["cand_filters"] = {
+                    "q": q, "spec": spec, "city": city, "status": status,
+                    "exp_min": exp_min, "skill_q": skill_q}
+                st.session_state["cand_page_no"] = 1
+                st.rerun()
+            if b2.form_submit_button("مسح الفلاتر", use_container_width=True):
+                st.session_state.pop("cand_filters", None)
+                st.session_state["cand_page_no"] = 1
+                st.rerun()
+    applied = st.session_state.get("cand_filters", {})
+    q = applied.get("q", "")
+    spec = applied.get("spec", [])
+    city = applied.get("city", "")
+    status = applied.get("status", [])
+    exp_min = applied.get("exp_min", 0)
+    skill_q = applied.get("skill_q", "")
+
+    def _match(r) -> bool:
+        if q and q.lower() not in f"{r.get('full_name','')} {r.get('email','')} {r.get('phone','')}".lower():
+            return False
+        if spec and r.get("specialization") not in spec:
+            return False
+        if city and city.strip() not in str(r.get("city") or ""):
+            return False
+        if status and STATUS_AR.get(r.get("current_status")) not in status:
+            return False
+        y = r.get("years_of_experience")
+        if y is not None and float(y) < exp_min:
+            return False
+        if skill_q:
+            skills = " ".join(str(s) for s in (r.get("skills") or []) + (r.get("software_skills") or []))
+            if skill_q.lower() not in skills.lower():
+                return False
+        return True
+
+    filtered = [r for r in rows if _match(r)]
+
+    # Pagination
+    pg_col1, pg_col2, pg_col3 = st.columns([1, 1, 2])
+    page_size = pg_col1.selectbox("عدد النتائج بالصفحة", [25, 50, 100], index=0,
+                                  key="cand_page_size")
+    n_pages = max(1, (len(filtered) + page_size - 1) // page_size)
+    page_no = int(st.session_state.get("cand_page_no", 1))
+    page_no = min(max(1, page_no), n_pages)
+    if pg_col2.button("◀ السابق", disabled=page_no <= 1, key="cand_prev", use_container_width=True):
+        st.session_state["cand_page_no"] = page_no - 1
+        st.rerun()
+    if pg_col3.button("التالي ▶", disabled=page_no >= n_pages, key="cand_next"):
+        st.session_state["cand_page_no"] = page_no + 1
+        st.rerun()
+    start = (page_no - 1) * page_size
+    page_rows = filtered[start:start + page_size]
+
+    st.caption(f"عرض {start + 1 if page_rows else 0}–{start + len(page_rows)} "
+               f"من {len(filtered)} مرشح (الإجمالي {len(rows)}) — صفحة {page_no}/{n_pages}")
+    _dbg_record("rows_shown(candidates)", len(page_rows))
+    for r in page_rows:
+        c1, c2, c3, c4, c5 = st.columns([3, 2, 2, 1, 1])
+        c1.markdown(f"**{r['full_name']}** — {r.get('specialization')}")
+        c2.write(f"📍 {r.get('city') or '-'} | {r.get('years_of_experience') or '?'} سنة")
+        c3.write(f"{r.get('email') or ''}")
+        c4.write(STATUS_AR.get(r.get("current_status"), "-"))
+        if c5.button("فتح", key=f"cand_{r['id']}"):
+            st.session_state["selected_candidate"] = r["id"]
+            st.session_state["page"] = "ملف مرشح"
+            st.rerun()
+
+
+def page_candidate_profile():
+    page_head("ملف المرشح", "الملف الكامل للمرشح ومعلوماته ومطابقاته")
+    st.caption("قد يحتوي تحليل الذكاء الاصطناعي على أخطاء، يرجى مراجعة السيرة الأصلية قبل اتخاذ القرار.")
+    db = _db()
+    cid = st.session_state.get("selected_candidate")
+    if not cid:
+        st.info("افتح مرشحًا من صفحة المرشحين أو تفاصيل الوظيفة.")
+        return
+    c = _timed_call("fetch_candidate", lambda: fetch_candidate(cid))
+    if not c:
+        st.error("المرشح غير موجود")
+        return
+
+    c1, c2 = st.columns([2, 1])
+    with c1:
+        st.header(c["full_name"])
+        st.write(f"**{c.get('job_title') or ''}** — {c.get('specialization')} | خبرة {c.get('years_of_experience') or '?'} سنة")
+        st.write(f"📧 {c.get('email') or '-'} | 📱 {c.get('phone') or '-'} | 📍 {c.get('city') or '-'} | 🌍 {c.get('nationality') or '-'}")
+        if c.get("expected_salary_amount"):
+            st.write(f"💰 الراتب المتوقع: {c['expected_salary_amount']} {c.get('expected_salary_currency') or ''}")
+        st.info(c.get("cv_summary") or "")
+    with c2:
+        new_status = st.selectbox("حالة المرشح", list(STATUS_AR.values()),
+                                  index=list(STATUS_AR.keys()).index(c.get("current_status", "new")))
+        if STATUS_EN[new_status] != c.get("current_status"):
+            db.table("candidates").update({"current_status": STATUS_EN[new_status]}).eq("id", cid).execute()
+            invalidate_data_caches()
+            st.success("تم تحديث الحالة")
+        conf = c.get("confidence_score")
+        if conf is not None:
+            st.metric("ثقة الاستخراج", f"{float(conf)*100:.0f}%")
+            if float(conf) < 0.6:
+                st.warning("⚠️ ثقة منخفضة — راجع البيانات مقابل الملف الأصلي")
+
+    t1, t2, t3, t4 = st.tabs(["المهارات والتعليم", "التوافق مع الوظائف", "السير المرفوعة", "سجل الحالة"])
+    with t1:
+        c1, c2 = st.columns(2)
+        c1.write("**المهارات:** " + ("، ".join(c.get("skills") or []) or "-"))
+        c1.write("**البرامج:** " + ("، ".join(c.get("software_skills") or []) or "-"))
+        c1.write("**الشهادات:** " + ("، ".join(c.get("certifications") or []) or "-"))
+        c2.write("**نقاط القوة:** " + ("، ".join(c.get("strengths") or []) or "-"))
+        c2.write("**النواقص:** " + ("، ".join(c.get("weaknesses") or []) or "-"))
+        c2.write("**معلومات ناقصة:** " + ("، ".join(c.get("missing_information") or []) or "-"))
+        for e in c.get("education") or []:
+            st.write(f"🎓 {e.get('degree','')} {e.get('major','')} — {e.get('institution','')} ({e.get('year') or ''})")
+        for comp in c.get("previous_companies") or []:
+            st.write(f"🏢 {comp.get('title','')} @ {comp.get('company','')} ({comp.get('from') or ''} - {comp.get('to') or ''})")
+    with t2:
+        matches = _timed_call("fetch_candidate_matches", lambda: fetch_candidate_matches(cid))
+        for m in matches:
+            icon = tier_icon(m["total_score"], m["hard_filter_failed"])
+            st.write(f"{icon} **{(m.get('jobs') or {}).get('job_title')}** — {m['total_score']:.0f}/100")
+            with st.expander("التفاصيل"):
+                st.text(m.get("explanation_ar") or "")
+                st.json(m.get("score_breakdown") or {})
+    with t3:
+        resumes = _timed_call("fetch_candidate_resumes", lambda: fetch_candidate_resumes(cid))
+        if not resumes:
+            empty_state("description", "لا سير مرفوعة لهذا المرشح")
+        else:
+            # أكثر من سيرة → اختيار (الأحدث أولًا)
+            if len(resumes) > 1:
+                def _lbl(i):
+                    r = resumes[i]
+                    tag = " (الأحدث)" if r.get("is_latest") else ""
+                    return f"{r['file_name']}{tag} — {str(r.get('received_date',''))[:10]}"
+                idx = st.selectbox("اختر السيرة", range(len(resumes)), format_func=_lbl,
+                                   key=f"resume_sel_{cid}")
+            else:
+                idx = 0
+            res = resumes[idx]
+            ftype = (res.get("file_type") or "").lower()
+            preview_key = f"preview_{res['id']}"
+
+            # بطاقة معلومات السيرة + الأزرار — لا تنزيل ولا رابط موقّع قبل الطلب
+            with st.container(border=True, key=f"tfcard_resume_{res['id']}"):
+                cc1, cc2, cc3 = st.columns([2.6, 1.2, 1.2], gap="medium")
+                cc1.markdown(
+                    f"<div style='font-weight:700;font-size:15px;overflow-wrap:break-word'>📄 {esc(res['file_name'])}</div>"
+                    f"<div class='tf-td-muted' style='font-size:12.5px;margin-top:6px;line-height:1.8'>"
+                    f"تاريخ الرفع: {esc(str(res.get('received_date',''))[:10])}<br>"
+                    f"🔒 رابط التحميل صالح لمدة 15 دقيقة فقط</div>",
+                    unsafe_allow_html=True)
+                # زر تحديث المعاينة — يمسح كاش الملفات ويعيد التنزيل عند العرض التالي
+                if cc2.button("🔄 تحديث المعاينة", key=f"refresh_{res['id']}", use_container_width=True):
+                    _fetch_resume_bytes.clear()
+                    _pdf_page_pngs.clear()
+                    st.rerun()
+                # الرابط الموقّع يُولَّد عند الطلب فقط (لا يُكاش ولا يُعرض كنص)
+                if not st.session_state.get(f"dl_{res['id']}"):
+                    if cc3.button("⬇️ إنشاء رابط التحميل", key=f"mklink_{res['id']}",
+                                  use_container_width=True):
+                        st.session_state[f"dl_{res['id']}"] = True
+                        st.rerun()
+                else:
+                    try:
+                        url = storage.signed_url(res["file_url"])
+                    except Exception:
+                        url = ""
+                    if url:
+                        cc3.link_button("⬇️ تحميل السيرة", url, use_container_width=True)
+                    else:
+                        cc3.button("⬇️ تحميل السيرة", disabled=True, use_container_width=True)
+
+            # المعاينة كسولة: لا تنزيل بايتات ولا تحويل صور قبل ضغط زر العرض
+            st.markdown('<div class="tf-gap-sm"></div>', unsafe_allow_html=True)
+            if ftype == "pdf":
+                if not st.session_state.get(preview_key):
+                    if st.button("📄 عرض السيرة الذاتية", key=f"show_{res['id']}",
+                                 type="primary"):
+                        st.session_state[preview_key] = True
+                        st.rerun()
+                    st.caption("المعاينة لا تُحمَّل تلقائيًا لتسريع فتح الصفحة — اضغط الزر لعرضها.")
+                else:
+                    # أول 3 صفحات افتراضيًا؛ زر لعرض بقية الصفحات (حتى 10)
+                    max_pages = MAX_PREVIEW_PAGES if st.session_state.get(
+                        f"allpages_{res['id']}") else 3
+                    try:
+                        render_pdf_pages(res["file_url"], max_pages=max_pages)
+                        if max_pages == 3:
+                            _pages, total = _pdf_page_pngs(res["file_url"], 3)
+                            if total > 3 and st.button(
+                                    f"عرض بقية الصفحات (حتى {MAX_PREVIEW_PAGES})",
+                                    key=f"more_{res['id']}"):
+                                st.session_state[f"allpages_{res['id']}"] = True
+                                st.rerun()
+                    except Exception:
+                        # طريقة احتياطية: تضمين base64 (قد يحظرها بعض المتصفحات)
+                        try:
+                            pdf_bytes = _fetch_resume_bytes(res["file_url"])
+                            size_mb = len(pdf_bytes) / (1024 * 1024)
+                            if size_mb > MAX_INLINE_PDF_MB:
+                                st.info(f"حجم السيرة كبير ({size_mb:.1f}MB) — استخدم "
+                                        "«⬇️ إنشاء رابط التحميل» لفتحها.")
+                            else:
+                                render_pdf_inline(pdf_bytes, height=850)
+                        except Exception as e:
+                            st.warning("تعذّر تحميل السيرة للمعاينة — اضغط «🔄 تحديث المعاينة» "
+                                       "أو استخدم «⬇️ إنشاء رابط التحميل».")
+                            st.caption(f"({type(e).__name__})")
+            elif ftype in ("doc", "docx"):
+                st.info("المعاينة المباشرة متاحة حاليًا لملفات PDF فقط.")
+                if res.get("raw_text"):
+                    st.text_area("النص المستخرج من السيرة", res["raw_text"],
+                                 height=500, key=f"rawtxt_{res['id']}")
+            else:
+                st.warning("صيغة غير مدعومة للمعاينة — استخدم «⬇️ إنشاء رابط التحميل».")
+    with t4:
+        hist = _timed_call("fetch_candidate_history", lambda: fetch_candidate_history(cid))
+        for h in hist:
+            st.write(f"🕐 {str(h['changed_at'])[:16]}: {STATUS_AR.get(h.get('old_status'),'—')} ← {STATUS_AR.get(h['new_status'])}")
+
+
+def page_manual_upload():
+    page_head("رفع السير الذاتية يدويًا", "ارفع ملف PDF أو DOCX وسيتم تحليله وحفظه تلقائيًا")
+    uploaded = st.file_uploader("اختر ملف السيرة الذاتية", type=["pdf", "docx"],
+                                help="الحد الأقصى للملف: 15MB — الصيغ: PDF / DOCX")
+    if uploaded is None:
+        st.session_state.pop("mu_result", None)
+        empty_state("upload_file", "لم يتم اختيار ملف بعد", "الصيغ المدعومة: PDF · DOCX")
+        return
+
+    st.markdown(f"<div class='tf-td-muted' style='margin:4px 0 10px'>📄 {esc(uploaded.name)} — "
+                f"{uploaded.size // 1024} KB</div>", unsafe_allow_html=True)
+
+    if st.button("معالجة السيرة", type="primary"):
+        import manual_upload
+        st.session_state.pop("mu_result", None)
+        with st.status("جاري معالجة السيرة الذاتية...", expanded=True) as sbox:
+            st.write("✅ تم رفع الملف")
+            try:
+                result = manual_upload.process_uploaded_cv(
+                    uploaded.name, uploaded.getvalue(),
+                    on_step=lambda msg: st.write("✅ " + msg))
+                if result["status"] == "duplicate":
+                    sbox.update(label="سيرة مكررة", state="error")
+                else:
+                    st.session_state["mu_result"] = result
+                    sbox.update(label="اكتملت المعالجة بنجاح", state="complete")
+                    invalidate_data_caches()
+                st.session_state["mu_status"] = result["status"]
+            except (file_security.FileSecurityError, extract_text.ExtractionError) as e:
+                # رسائل تحقق مخصَّصة بالعربي وآمنة للعرض المباشر (لا تحتوي أسرارًا)
+                sbox.update(label="فشلت المعالجة", state="error")
+                st.session_state["mu_status"] = "failed"
+                st.session_state["mu_error"] = str(e)
+            except Exception as e:  # AIParseError / Supabase / غير متوقع
+                sbox.update(label="فشلت المعالجة", state="error")
+                st.session_state["mu_status"] = "failed"
+                st.session_state["mu_error"] = (
+                    f"حدث خطأ أثناء المعالجة [{safe_log.safe_error(e)}]. راجع سجل النظام.")
+
+    status = st.session_state.get("mu_status")
+    if status == "duplicate":
+        st.warning("⚠️ هذه السيرة موجودة مسبقًا ولم تتم معالجتها مرة أخرى.")
+        return
+    if status == "failed":
+        st.error(f"❌ {st.session_state.get('mu_error', '')}")
+        return
+
+    res = st.session_state.get("mu_result")
+    if not res:
+        return
+    c = res["candidate"]
+    if res.get("warning"):
+        st.warning("⚠️ " + res["warning"])
+    st.success(f"✅ {'أُضيف مرشح جديد' if res['is_new'] else 'تم تحديث مرشح موجود'} بنجاح")
+    with st.container(border=True, key="tfcard_mu_result"):
+        r1, r2 = st.columns([2, 1])
+        with r1:
+            st.markdown(f"<p class='tf-profile-name'>{esc(c['name'])}</p>"
+                        f"<p class='tf-profile-meta'>{esc(c['specialization'])} · "
+                        f"خبرة {esc(c['years'] if c['years'] is not None else '?')} سنة</p>"
+                        f"<div class='tf-contact-line'>"
+                        f"<span class='material-symbols-outlined'>mail</span>{esc(c['email'] or '-')} &nbsp;&nbsp;"
+                        f"<span class='material-symbols-outlined'>call</span>"
+                        f"<span dir='ltr'>{esc(c['phone'] or '-')}</span></div>",
+                        unsafe_allow_html=True)
+        with r2:
+            best = res.get("best_match")
+            if best:
+                st.markdown("<div class='tf-stat-label'>أعلى وظيفة مطابقة</div>"
+                            f"<div style='font-weight:700;margin:4px 0'>{esc(best['job_title'])}</div>"
+                            + score_bar(best["score"], best["hard_filter_failed"]),
+                            unsafe_allow_html=True)
+            else:
+                st.markdown("<div class='tf-td-muted'>لا توجد وظائف مفتوحة للمطابقة حاليًا.</div>",
+                            unsafe_allow_html=True)
+        if st.button("📄 فتح ملف المرشح", key="mu_open_profile"):
+            st.session_state["selected_candidate"] = res["candidate_id"]
+            st.session_state["page"] = "ملف مرشح"
+            st.rerun()
+
+
+def page_logs():
+    page_head("سجل الإيميلات", "سجل معالجة الرسائل الواردة وحالة كل منها")
+    size_col, _sp = st.columns([1, 3])
+    limit = size_col.selectbox("عدد السجلات", [25, 50, 100], index=1, key="logs_limit")
+    rows = _timed_call("fetch_email_logs", lambda: fetch_email_logs(limit))
+    if not rows:
+        st.info("لا سجلات بعد.")
+        return
+    df = pd.DataFrame(rows)
+    status_f = st.multiselect("الحالة", df["processing_status"].unique().tolist())
+    if status_f:
+        df = df[df["processing_status"].isin(status_f)]
+    show = df[["sender_email", "subject", "processing_status", "failure_reason", "received_at"]].copy()
+    show["sender_email"] = show["sender_email"].apply(safe_log.mask_email)
+    show["subject"] = show["subject"].apply(safe_log.mask_subject)
+    show["failure_reason"] = show["failure_reason"].apply(
+        lambda s: safe_log.processing_error_code(s) or "")
+    show.columns = ["المرسل", "الموضوع", "الحالة", "سبب الفشل", "الاستلام"]
+    st.dataframe(show, use_container_width=True, hide_index=True)
+    _dbg_record("rows_shown(logs)", len(show))
+
+    failed = [r for r in rows if r["processing_status"] == "failed"][:10]
+    if failed:
+        st.subheader("خطوات المعالجة للرسائل الفاشلة")
+        # استعلام واحد لكل الرسائل الفاشلة بدل استعلام لكل رسالة
+        steps_by_email = _timed_call(
+            "fetch_failed_steps",
+            lambda: fetch_failed_steps(tuple(f["id"] for f in failed)))
+        for f in failed:
+            expander_label = safe_log.mask_subject(f.get("subject")) if f.get("subject") else f["id"]
+            with st.expander(expander_label):
+                for s in steps_by_email.get(f["id"], []):
+                    err = safe_log.processing_error_code(s.get("error_message")) or ""
+                    st.write(f"- {s['step']}: {s['status']} {err}")
+
+
+PAGES = {
+    "نظرة عامة": page_overview,
+    "الوظائف": page_jobs,
+    "تفاصيل وظيفة": page_job_details,
+    "المرشحون": page_candidates,
+    "ملف مرشح": page_candidate_profile,
+    "رفع CV يدويًا": page_manual_upload,
+    "سجل الإيميلات": page_logs,
+}
+
+with st.sidebar:
+    st.markdown('<div class="tf-brand"><p class="tf-brand-title">HireLens</p>'
+                '<p class="tf-brand-sub">فرز السير الذاتية بذكاء</p></div>', unsafe_allow_html=True)
+    if "page" not in st.session_state:
+        st.session_state["page"] = "نظرة عامة"
+    page = st.radio("الصفحات", list(PAGES.keys()),
+                    index=list(PAGES.keys()).index(st.session_state["page"]),
+                    label_visibility="collapsed")
+    st.session_state["page"] = page
+    if st.button("🔄 تحديث البيانات", use_container_width=True,
+                 help="يمسح الكاش المؤقت ويعيد جلب أحدث البيانات من قاعدة البيانات"):
+        invalidate_data_caches()
+        st.rerun()
+    st.markdown('<div class="tf-sidebar-note">الترشيح آلي ومبدئي، والقرار النهائي دائمًا لمسؤول التوظيف.</div>',
+                unsafe_allow_html=True)
+    if st.button("تسجيل الخروج", use_container_width=True):
+        st.session_state.clear()   # يمسح authenticated → يعود للموقع العام
+        st.rerun()
+
+PAGES[st.session_state["page"]]()
+
+# لوحة الأداء — تظهر فقط عند DEBUG_DASHBOARD=true في .env (بلا PII ولا أسرار)
+if config.DEBUG_DASHBOARD:
+    with st.sidebar.expander("⏱ الأداء (DEBUG)", expanded=False):
+        st.caption(f"زمن بناء الصفحة: {(time.perf_counter() - _PAGE_T0) * 1000:.0f}ms")
+        for label, ms in st.session_state.get("_dbg_timings", []):
+            st.caption(f"{label}: {ms:.0f}" + ("ms" if "rows_shown" not in label else " صف"))

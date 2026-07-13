@@ -1,0 +1,30 @@
+# أسرار — لا ترفعها أبدًا
+.env
+.env.*
+!.env.example
+.env.backup
+credentials.json
+token.json
+
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Streamlit
+.streamlit/secrets.toml
+
+# ملفات مؤقتة
+*.log
+.runtime/
+.DS_Store
+Thumbs.db
+
+# تقارير/ملفات مرشحين — لا تُرفع أبدًا (بيانات شخصية)
+*.xlsx
+exports/
+uploads/
+*.pdf
+*.docx

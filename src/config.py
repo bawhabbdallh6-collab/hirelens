@@ -1,0 +1,119 @@
+"""الإعدادات المركزية — تُقرأ من ملف .env في جذر المشروع."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(PROJECT_ROOT / ".env")
+
+
+def _get(name: str, default: str = "") -> str:
+    return (os.getenv(name) or default).strip()
+
+
+def _get_float(name: str, default: float) -> float:
+    try:
+        return float(_get(name, str(default)))
+    except ValueError:
+        return default
+
+
+# ===== مزوّد الذكاء الاصطناعي =====
+# anthropic = Claude · gemini = Google Gemini (الافتراضي)
+AI_PROVIDER = _get("AI_PROVIDER", "gemini").lower()
+
+# ===== Anthropic (Claude) =====
+ANTHROPIC_API_KEY = _get("ANTHROPIC_API_KEY")
+CLAUDE_MODEL = _get("CLAUDE_MODEL", "claude-sonnet-5")
+
+# ===== Google Gemini =====
+GEMINI_API_KEY = _get("GEMINI_API_KEY")
+GEMINI_MODEL = _get("GEMINI_MODEL", "gemini-2.5-flash")
+
+# ===== Supabase =====
+SUPABASE_URL = _get("SUPABASE_URL")
+SUPABASE_SERVICE_KEY = _get("SUPABASE_SERVICE_KEY")
+SUPABASE_STORAGE_BUCKET = _get("SUPABASE_STORAGE_BUCKET", "cvs")
+
+# ===== Gmail =====
+# المسارات النسبية تُحل من جذر المشروع حتى يعمل التشغيل من أي مجلد
+GMAIL_CREDENTIALS_FILE = str((PROJECT_ROOT / _get("GMAIL_CREDENTIALS_FILE", "credentials.json")).resolve())
+GMAIL_TOKEN_FILE = str((PROJECT_ROOT / _get("GMAIL_TOKEN_FILE", "token.json")).resolve())
+GMAIL_SOURCE_LABEL = _get("GMAIL_SOURCE_LABEL", "INBOX")
+GMAIL_PROCESSED_LABEL = _get("GMAIL_PROCESSED_LABEL", "CV_Processed")
+GMAIL_FAILED_LABEL = _get("GMAIL_FAILED_LABEL", "CV_Failed")
+GMAIL_SKIPPED_LABEL = _get("GMAIL_SKIPPED_LABEL", "CV_Skipped")
+# وضع المسح: auto = فحص عام للبريد واكتشاف السير تلقائيًا | label = السحب من تصنيف محدد فقط
+GMAIL_SCAN_MODE = _get("GMAIL_SCAN_MODE", "auto").lower()
+GMAIL_SEARCH_QUERY = _get("GMAIL_SEARCH_QUERY",
+                          "in:inbox has:attachment newer_than:7d "
+                          "-label:CV_Processed -label:CV_Failed -label:CV_Skipped")
+# الوضع السريع: يتخطى المرفقات غير المرشّحة بالاسم/العنوان دون تنزيلها (يوفّر وقتًا كبيرًا)
+GMAIL_FAST_MODE = _get("GMAIL_FAST_MODE", "true").lower() in ("1", "true", "yes", "on")
+# أقصى عدد رسائل تُسحب في كل تشغيل
+try:
+    GMAIL_MAX_MESSAGES = int(_get("GMAIL_MAX_MESSAGES", "10") or "10")
+except ValueError:
+    GMAIL_MAX_MESSAGES = 10
+
+# ===== حماية الداشبورد =====
+DASHBOARD_USERNAME = _get("DASHBOARD_USERNAME")
+DASHBOARD_PASSWORD = _get("DASHBOARD_PASSWORD")
+
+# ===== إعدادات النظام =====
+STRONG_MATCH_THRESHOLD = _get_float("STRONG_MATCH_THRESHOLD", 75)
+NOTIFY_EMAIL = _get("NOTIFY_EMAIL")
+POLL_INTERVAL_MINUTES = _get_float("POLL_INTERVAL_MINUTES", 3)
+# المراقبة التلقائية للبريد (scripts/watch_gmail.py) — false تعطّل المراقب دون لمس الكود
+GMAIL_AUTO_POLL = _get("GMAIL_AUTO_POLL", "true").lower() in ("1", "true", "yes", "on")
+# عرض قياسات أداء الداشبورد (أزمنة الاستعلامات/الصفحات) — للتطوير فقط، بلا PII
+DEBUG_DASHBOARD = _get("DEBUG_DASHBOARD", "false").lower() in ("1", "true", "yes", "on")
+
+# ===== ثوابت =====
+ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx"}
+
+# القائمة المغلقة للتخصصات (مطابقة لبرومبت الاستخراج وجدول candidates)
+SPECIALIZATIONS = [
+    "accounting", "sales", "marketing", "it_software", "it_infrastructure",
+    "hr", "engineering", "operations", "customer_service", "admin", "other",
+]
+
+# أقل عدد أحرف يُعتبر معه النص المستخرج صالحًا للتحليل
+MIN_EXTRACT_CHARS = 80
+# تحت هذا الحد نضيف تحذير "قد يحتاج OCR"
+SHORT_TEXT_WARN_CHARS = 200
+# سيرة بثقة استخراج أقل من هذا → حالتها "بحاجة مراجعة"
+LOW_CONFIDENCE_THRESHOLD = 0.6
+
+
+def _is_placeholder(value: str) -> bool:
+    """قيمة لم تُعبأ بعد (مأخوذة كما هي من القالب)."""
+    return any(marker in value for marker in ("←", "اكتب", "ضع_", "YOUR-PROJECT"))
+
+
+def check_required(*names: str) -> None:
+    """يرمي خطأ واضحًا إذا كانت قيم .env المطلوبة ناقصة أو لم تُعبأ."""
+    missing = [n for n in names
+               if not globals().get(n) or _is_placeholder(str(globals()[n]))]
+    if missing:
+        raise RuntimeError(
+            "قيم ناقصة أو غير معبأة في ملف .env: " + ", ".join(missing)
+            + f"\nافتح الملف {PROJECT_ROOT / '.env'} وعبّئ القيم الحقيقية."
+        )
+
+
+def require_ai_key() -> None:
+    """يتأكد أن مفتاح المزوّد المختار موجود — برسالة عربية واضحة."""
+    if AI_PROVIDER == "gemini":
+        if not GEMINI_API_KEY or _is_placeholder(GEMINI_API_KEY):
+            raise RuntimeError("مفتاح Gemini غير موجود في .env "
+                               "(عيّن GEMINI_API_KEY أو غيّر AI_PROVIDER=anthropic)")
+    elif AI_PROVIDER == "anthropic":
+        if not ANTHROPIC_API_KEY or _is_placeholder(ANTHROPIC_API_KEY):
+            raise RuntimeError("مفتاح Anthropic غير موجود في .env "
+                               "(عيّن ANTHROPIC_API_KEY أو غيّر AI_PROVIDER=gemini)")
+    else:
+        raise RuntimeError(f"AI_PROVIDER غير مدعوم: {AI_PROVIDER} — استخدم gemini أو anthropic")

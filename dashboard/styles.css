@@ -1,0 +1,563 @@
+/* ============================================================
+   HireLens — Enterprise Design System (موحّد للداشبورد)
+   primary #4F46E5 · surface #F6F8FB · card #FFFFFF
+   text #0F172A · secondary #475569 · muted #64748B · outline #E2E8F0
+   success #16A34A · warning #D97706 · danger #DC2626
+   ============================================================ */
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&family=Tajawal:wght@400;500;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,300,0,0');
+
+/* عائلة الخط الموحدة — عربي احترافي أولًا ثم fallback آمن */
+:root { --tf-font: 'IBM Plex Sans Arabic', 'Tajawal', 'Cairo', 'Inter', 'Segoe UI', Tahoma, Arial, sans-serif; }
+
+:root {
+  /* ===== HireLens Enterprise Design Tokens ===== */
+  --tf-surface: #F6F8FB;          /* خلفية الصفحة */
+  --tf-card: #FFFFFF;             /* البطاقات */
+  --tf-on-surface: #0F172A;       /* نص أساسي */
+  --tf-secondary-text: #475569;   /* نص ثانوي */
+  --tf-muted: #64748B;            /* نص خافت */
+  --tf-outline: #E2E8F0;          /* حدود */
+  --tf-primary: #4F46E5;          /* لون الهوية */
+  --tf-primary-hover: #4338CA;
+  --tf-primary-soft: #EEF2FF;     /* خلفية أساسية ناعمة */
+  --tf-success: #16A34A;
+  --tf-success-soft: #ECFDF3;
+  --tf-warning: #D97706;
+  --tf-warning-soft: #FFF7ED;
+  --tf-danger: #DC2626;
+  --tf-danger-soft: #FEF2F2;
+  --tf-error: #DC2626;
+  /* أبعاد موحّدة */
+  --tf-radius: 14px;
+  --tf-radius-sm: 10px;
+  /* ظلال خفيفة جدًا (enterprise) */
+  --tf-shadow: 0 1px 2px 0 rgb(15 23 42 / 0.04), 0 1px 3px 0 rgb(15 23 42 / 0.03);
+  --tf-shadow-hover: 0 4px 12px -2px rgb(15 23 42 / 0.08), 0 2px 6px -2px rgb(15 23 42 / 0.05);
+}
+
+.material-symbols-outlined {
+  font-variation-settings: 'FILL' 0, 'wght' 300, 'GRAD' 0, 'opsz' 20;
+  vertical-align: middle;
+  direction: ltr;
+}
+
+/* ===== الأساس: RTL كامل + خط عربي واضح ===== */
+html, body, .stApp,
+[data-testid="stAppViewContainer"], [data-testid="stMain"], section.main {
+  background: var(--tf-surface) !important;
+  font-family: var(--tf-font) !important;
+  color: var(--tf-on-surface);
+  direction: rtl;
+}
+.stApp *, .stApp button, .stApp input, .stApp textarea, .stApp select {
+  font-family: var(--tf-font) !important;
+}
+/* أيقونات Material تبقى بخطها الخاص — مهم: يمنع ظهور أسماء الأيقونات كنص متداخل
+   (مثل keyboard_arrow_right / board_ar) في expander وselectbox وأزرار Streamlit */
+.stApp .material-symbols-outlined {
+  font-family: 'Material Symbols Outlined' !important;
+}
+.stApp [data-testid="stIconMaterial"],
+.stApp span[data-testid="stIconMaterial"],
+.stApp [class*="material-symbols"],
+.stApp [class*="material-icons"],
+.stApp i[class*="icon"] {
+  font-family: 'Material Symbols Rounded', 'Material Symbols Outlined', 'Material Icons' !important;
+  font-feature-settings: 'liga' !important;
+  letter-spacing: normal !important;
+}
+
+[data-testid="stHeader"] { background: rgba(249, 249, 255, 0.85); backdrop-filter: blur(8px); }
+
+[data-testid="stMainBlockContainer"] {
+  padding-top: 3rem;
+  padding-bottom: 4rem;
+  max-width: 1240px;
+  margin: 0 auto !important;   /* توسيط المحتوى بدل التصاقه بجهة واحدة */
+  direction: rtl;
+  text-align: right;
+}
+
+/* النصوص: محاذاة يمين مع الحفاظ على وضوح الأرقام */
+[data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p,
+[data-testid="stText"], .stApp label, .stApp li {
+  text-align: right;
+  unicode-bidi: plaintext;
+}
+
+/* أوزان hierarchy احترافية (بلا مبالغة) */
+body, .stApp { font-weight: 450; color: var(--tf-secondary-text); }
+h1, h2, h3, h4 { letter-spacing: -0.02em !important; color: var(--tf-on-surface); }
+h1 { font-weight: 700 !important; }
+h2 { font-weight: 700 !important; }
+h3, h4 { font-weight: 600 !important; }
+[data-testid="stMainBlockContainer"] h1 { font-size: 30px !important; }
+[data-testid="stMainBlockContainer"] h2 { font-size: 22px !important; }
+[data-testid="stMainBlockContainer"] h3 { font-size: 18px !important; }
+
+/* الجداول: يمين دائمًا */
+th, td { text-align: right !important; }
+[data-testid="stDataFrame"], .stDataFrame { direction: rtl; }
+[data-testid="stDataFrame"] * { text-align: right !important; }
+
+/* الحقول النصية RTL؛ الأرقام LTR ومحاذاة يمين حتى لا تنقلب الرموز. */
+[data-testid="stTextInput"] input, .stApp textarea {
+  direction: rtl; text-align: right;
+}
+[data-testid="stNumberInput"] input {
+  direction: ltr !important;
+  text-align: right !important;
+  unicode-bidi: plaintext;
+}
+[data-baseweb="select"] > div { direction: rtl; text-align: right; }
+[data-testid="stFileUploaderDropzone"] { direction: rtl; text-align: right; }
+[data-testid="stWidgetLabel"] { text-align: right; width: 100%; }
+[data-testid="stWidgetLabel"] p { font-weight: 600; }
+
+/* ===== القائمة الجانبية ===== */
+[data-testid="stSidebar"] {
+  background: var(--tf-card) !important;
+  border-left: 1px solid var(--tf-outline);
+  direction: rtl;
+  text-align: right;
+}
+[data-testid="stSidebar"] * { font-family: var(--tf-font) !important; }
+[data-testid="stSidebar"] .material-symbols-outlined { font-family: 'Material Symbols Outlined' !important; }
+[data-testid="stSidebar"] [role="radiogroup"] label p { font-weight: 600 !important; font-size: 14px; }
+[data-testid="stSidebar"] [role="radiogroup"] { gap: 2px; }
+[data-testid="stSidebar"] [role="radiogroup"] { width: 100%; }
+[data-testid="stSidebar"] [role="radiogroup"] label {
+  display: flex !important; align-items: center;
+  width: 100% !important;
+  padding: 10px 14px !important;
+  border-radius: 10px;
+  color: var(--tf-muted);
+  font-weight: 600 !important; font-size: 14px;
+  transition: all .2s;
+  cursor: pointer;
+  margin: 0 !important;
+}
+[data-testid="stSidebar"] [role="radiogroup"] label:hover {
+  background: #f8fafc; color: var(--tf-on-surface);
+}
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {
+  background: var(--tf-primary-soft);
+  color: var(--tf-primary);
+}
+/* إخفاء دائرة الراديو */
+[data-testid="stSidebar"] [role="radiogroup"] label > div:first-child,
+[data-testid="stSidebar"] [role="radiogroup"] label input { display: none !important; }
+[data-testid="stSidebar"] [role="radiogroup"] label p { font-weight: inherit; }
+
+.tf-brand { padding: 10px 6px 18px; border-bottom: 1px solid var(--tf-outline); margin-bottom: 14px; }
+/* nowrap: يمنع ظهور الشعار عموديًا إذا انضغط عرض الـ sidebar لأي سبب */
+.tf-brand-title { color: var(--tf-primary); font-size: 21px; font-weight: 700; letter-spacing: -0.02em; margin: 0; white-space: nowrap; overflow: hidden; }
+.tf-brand-sub { color: var(--tf-muted); font-size: 11px; letter-spacing: .04em; font-weight: 500; margin-top: 3px; white-space: nowrap; overflow: hidden; }
+.tf-sidebar-note { font-size: 11px; color: var(--tf-muted); border-top: 1px solid rgba(226,232,240,.5); padding-top: 12px; margin-top: 16px; }
+
+/* ===== البطاقات: st.container(border=True, key="tfcard_...") ===== */
+[class*="st-key-tfcard"] {
+  background: var(--tf-card) !important;
+  border: 1px solid rgba(226, 232, 240, 0.7) !important;
+  border-radius: var(--tf-radius) !important;
+  box-shadow: var(--tf-shadow);
+  transition: box-shadow .25s, transform .25s;
+  padding: 22px 24px !important;
+}
+[class*="st-key-tfcard"]:hover { box-shadow: var(--tf-shadow-hover); }
+
+/* فواصل رأسية مساعدة (لا تلمس المنطق — عناصر عرض فقط) */
+.tf-gap-sm { height: 12px; }
+.tf-gap-md { height: 24px; }
+.tf-gap-lg { height: 32px; }
+
+/* بطاقات المرشحين: تنفّس داخلي أوضح ومنع التصاق النص بالحد */
+[class*="st-key-tfcard_cand"] [data-testid="stMetric"] { padding: 8px 10px; }
+[class*="st-key-tfcard_cand"] [data-testid="stExpander"] { margin-top: 8px; }
+
+/* منع تداخل/كسر النصوص الطويلة داخل كل البطاقات.
+   مهم: لا تستخدم overflow-wrap:anywhere أو word-break:break-word هنا —
+   تجعل أدنى عرض للنص حرفًا واحدًا فتنضغط الأعمدة ويظهر النص عموديًا. */
+[class*="st-key-tfcard"] [data-testid="stMarkdownContainer"] {
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+/* badges داخل البطاقات لا تلتصق ببعض */
+[class*="st-key-tfcard"] .tf-badge { margin: 0 0 4px 4px; }
+
+/* ===== الأزرار ===== */
+.stButton > button, .stDownloadButton > button, [data-testid="stLinkButton"] a {
+  border-radius: var(--tf-radius-sm) !important;
+  border: 1px solid var(--tf-outline);
+  background: #fff;
+  color: var(--tf-secondary-text);
+  font-weight: 600; font-size: 13.5px;
+  box-shadow: none;
+  transition: all .15s ease;
+  min-height: 40px;
+}
+.stButton > button:hover, .stDownloadButton > button:hover, [data-testid="stLinkButton"] a:hover {
+  border-color: var(--tf-primary);
+  color: var(--tf-primary);
+  background: var(--tf-primary-soft);
+}
+/* الأزرار الأساسية (primary) */
+[data-testid="stFormSubmitButton"] button,
+[data-testid="stBaseButton-primaryFormSubmit"],
+.stButton > button[kind="primary"],
+[data-testid="stBaseButton-primary"] {
+  background: var(--tf-primary) !important;
+  color: #fff !important;
+  border: 1px solid var(--tf-primary) !important;
+  border-radius: var(--tf-radius-sm) !important;
+  font-weight: 600 !important;
+  box-shadow: 0 1px 2px rgb(79 70 229 / 0.2) !important;
+}
+[data-testid="stFormSubmitButton"] button:hover,
+.stButton > button[kind="primary"]:hover,
+[data-testid="stBaseButton-primary"]:hover {
+  background: var(--tf-primary-hover) !important;
+  border-color: var(--tf-primary-hover) !important;
+}
+
+/* ===== Expander ===== */
+[data-testid="stExpander"] {
+  background: var(--tf-card);
+  border: 1px solid rgba(226, 232, 240, 0.7) !important;
+  border-radius: var(--tf-radius) !important;
+  box-shadow: var(--tf-shadow);
+  overflow: hidden;
+}
+[data-testid="stExpander"] summary { font-weight: 600; padding: 14px 16px; }
+[data-testid="stExpander"] summary:hover { color: var(--tf-primary); }
+
+/* ===== Tabs ===== */
+.stTabs [data-baseweb="tab-list"] { gap: 6px; border-bottom: 1px solid var(--tf-outline); }
+.stTabs [data-baseweb="tab"] {
+  border-radius: 8px 8px 0 0;
+  font-weight: 600; font-size: 14px; color: var(--tf-muted);
+  padding: 10px 18px;
+}
+.stTabs [data-baseweb="tab"]:hover { color: var(--tf-secondary-text); }
+.stTabs [aria-selected="true"] { color: var(--tf-primary) !important; }
+.stTabs [data-baseweb="tab-highlight"] { background: var(--tf-primary); height: 2.5px; }
+
+/* ===== الإدخالات — إصلاح وضوح الحقول (الحد كان أبيض على أبيض) =====
+   الحد الفعلي في Streamlit على الغلاف baseweb (input/textarea/select) وليس على
+   عنصر <input> نفسه — لذا نلوّن الغلاف بحد واضح وخلفية بيضاء ونص داكن. */
+[data-testid="stTextInput"] [data-baseweb="input"],
+[data-testid="stNumberInput"] [data-baseweb="input"],
+[data-testid="stTextArea"] [data-baseweb="textarea"],
+[data-testid="stTextArea"] [data-baseweb="base-input"],
+[data-baseweb="select"] > div {
+  background: var(--tf-card) !important;
+  border: 1px solid var(--tf-outline) !important;
+  border-radius: 10px !important;
+  font-size: 14px;
+  min-height: 44px;
+}
+/* النص داخل الحقل داكن وواضح (transparent على غلاف أبيض) */
+[data-testid="stTextInput"] input,
+[data-testid="stNumberInput"] input,
+[data-testid="stTextArea"] textarea {
+  color: var(--tf-on-surface) !important;
+  -webkit-text-fill-color: var(--tf-on-surface) !important;
+  background: transparent !important;
+  opacity: 1 !important;
+}
+/* placeholder واضح لكن خافت */
+[data-testid="stTextInput"] input::placeholder,
+[data-testid="stNumberInput"] input::placeholder,
+[data-testid="stTextArea"] textarea::placeholder {
+  color: #94A3B8 !important; opacity: 1 !important;
+}
+/* number_input كحقل عادي: إخفاء أزرار +/- مع بقاء لوحة المفاتيح والأسهم متاحة. */
+[data-testid="stNumberInputStepDown"],
+[data-testid="stNumberInputStepUp"] {
+  display: none !important;
+}
+/* حلقة تركيز واضحة عند الكتابة */
+[data-testid="stTextInput"] [data-baseweb="input"]:focus-within,
+[data-testid="stNumberInput"] [data-baseweb="input"]:focus-within,
+[data-testid="stTextArea"] [data-baseweb="textarea"]:focus-within,
+[data-testid="stTextArea"] [data-baseweb="base-input"]:focus-within,
+[data-baseweb="select"] > div:focus-within {
+  border-color: var(--tf-primary) !important;
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12) !important;
+}
+/* منطقة النص أطول لسهولة الكتابة */
+[data-testid="stTextArea"] textarea { min-height: 96px !important; }
+/* labels واضحة فوق الحقول */
+[data-testid="stWidgetLabel"] p, [data-testid="stWidgetLabel"] label {
+  color: var(--tf-on-surface) !important; font-weight: 600 !important; font-size: 14px !important;
+}
+
+/* عناوين أقسام الفورم */
+.tf-form-section {
+  font-size: 13px; font-weight: 700; color: var(--tf-primary);
+  margin: 20px 0 2px; padding-bottom: 7px;
+  border-bottom: 1px solid var(--tf-outline); letter-spacing: -0.01em;
+}
+.tf-form-section.first { margin-top: 4px; }
+.tf-form-hint { font-size: 12px; color: var(--tf-muted); margin: 12px 0 8px; font-weight: 600; }
+
+/* أقسام نموذج الوظيفة وكرت الفلاتر: حدود خفيفة فقط، بلا ظلال أو كروت متداخلة. */
+[class*="st-key-form_section_"],
+[class*="st-key-filter_"] {
+  background: var(--tf-card) !important;
+  border: 1px solid rgba(226, 232, 240, 0.8) !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+  padding: 18px 20px !important;
+}
+.tf-form-card-title {
+  color: var(--tf-on-surface);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+  margin: 0 0 14px;
+  letter-spacing: -0.01em;
+}
+
+/* ===== st.metric fallback ===== */
+[data-testid="stMetric"] {
+  background: var(--tf-card);
+  border: 1px solid rgba(226,232,240,.7);
+  border-radius: var(--tf-radius);
+  padding: 16px 18px;
+  box-shadow: var(--tf-shadow);
+}
+[data-testid="stMetricLabel"] { color: var(--tf-muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+[data-testid="stMetricValue"] { font-weight: 800; }
+
+/* ============================================================
+   مكوّنات TalentFlow المخصصة
+   ============================================================ */
+
+/* --- بطاقات الإحصائيات --- */
+.tf-stat {
+  background: var(--tf-card);
+  border: 1px solid rgba(226, 232, 240, 0.6);
+  border-radius: var(--tf-radius);
+  padding: 22px;
+  box-shadow: var(--tf-shadow);
+  transition: all .25s;
+  position: relative; overflow: hidden;
+}
+.tf-stat:hover { box-shadow: var(--tf-shadow-hover); transform: translateY(-2px); }
+.tf-stat .tf-icon {
+  width: 40px; height: 40px; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  margin-bottom: 20px; font-size: 22px;
+}
+.tf-stat .tf-icon.indigo { background: var(--tf-primary-soft); color: var(--tf-primary); }
+.tf-stat .tf-icon.teal   { background: var(--tf-success-soft); color: var(--tf-success); }
+.tf-stat .tf-icon.orange { background: var(--tf-warning-soft); color: var(--tf-warning); }
+.tf-stat-label {
+  font-size: 12px; font-weight: 600; letter-spacing: .01em; color: var(--tf-muted);
+}
+.tf-stat-value { font-size: 30px; font-weight: 700; color: var(--tf-on-surface); margin-top: 6px; line-height: 1.15; letter-spacing: -0.02em; }
+/* البطاقة الرابعة الملونة */
+.tf-stat.accent { background: var(--tf-primary); border-color: var(--tf-primary); }
+.tf-stat.accent .tf-icon { background: rgba(255,255,255,.12); color: #fff; }
+.tf-stat.accent .tf-stat-label { color: rgba(255,255,255,.7); }
+.tf-stat.accent .tf-stat-value { color: #fff; }
+.tf-stat.accent::after {
+  content: ''; position: absolute; left: -24px; bottom: -24px;
+  width: 128px; height: 128px; border-radius: 9999px;
+  background: rgba(255,255,255,.05);
+}
+.tf-stat .tf-pill {
+  position: absolute; top: 22px; left: 22px;
+  font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+  background: rgba(255,255,255,.2); color: #fff;
+  padding: 3px 8px; border-radius: 6px;
+}
+
+/* --- Badges --- */
+.tf-badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 7px;
+  font-size: 11px; font-weight: 700; letter-spacing: .02em;
+  white-space: nowrap;
+}
+.tf-badge {
+  border: 1px solid transparent;
+}
+.tf-badge.green  { background: var(--tf-success-soft); color: #15803D; border-color: #BBF7D0; }
+.tf-badge.red    { background: var(--tf-danger-soft);  color: #B91C1C; border-color: #FECACA; }
+.tf-badge.amber  { background: var(--tf-warning-soft); color: #B45309; border-color: #FED7AA; }
+.tf-badge.slate  { background: #F1F5F9; color: #475569; border-color: #E2E8F0; }
+.tf-badge.sky    { background: #EFF6FF; color: #1D4ED8; border-color: #BFDBFE; }
+.tf-badge.indigo { background: var(--tf-primary-soft); color: var(--tf-primary-hover); border-color: #C7D2FE; }
+.tf-badge.violet { background: #F5F3FF; color: #6D28D9; border-color: #DDD6FE; }
+.tf-badge.teal   { background: #F0FDFA; color: #0F766E; border-color: #99F6E4; }
+
+/* --- Score bar --- */
+.tf-score { display: flex; align-items: center; gap: 10px; direction: ltr; }
+.tf-score-track {
+  flex: 1; height: 6px; min-width: 70px; max-width: 130px;
+  background: #f1f5f9; border: 1px solid #f1f5f9;
+  border-radius: 9999px; overflow: hidden;
+}
+.tf-score-fill { height: 100%; border-radius: 9999px; }
+.tf-score-num { font-size: 12px; font-weight: 800; }
+
+/* --- الجداول المخصصة --- */
+.tf-table-wrap {
+  background: var(--tf-card);
+  border: 1px solid rgba(226,232,240,.7);
+  border-radius: var(--tf-radius);
+  box-shadow: var(--tf-shadow);
+  overflow: hidden;
+}
+.tf-table-head {
+  padding: 16px 22px;
+  border-bottom: 1px solid rgba(226,232,240,.4);
+  background: rgba(248,250,252,.4);
+  font-size: 16px; font-weight: 700;
+}
+.tf-table { width: 100%; border-collapse: collapse; }
+.tf-table th {
+  font-size: 10px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: .1em;
+  color: rgba(100,116,139,.65);
+  padding: 12px 22px;
+  border-bottom: 1px solid rgba(226,232,240,.5);
+}
+.tf-table td {
+  padding: 14px 22px;
+  border-bottom: 1px solid rgba(226,232,240,.35);
+  font-size: 13.5px;
+  color: var(--tf-on-surface);
+}
+.tf-table tr:last-child td { border-bottom: none; }
+.tf-table tbody tr { transition: background .15s; }
+.tf-table tbody tr:hover { background: rgba(248,250,252,.7); }
+.tf-td-muted { color: var(--tf-muted); }
+
+/* --- Avatar بالحروف --- */
+.tf-avatar {
+  width: 36px; height: 36px; border-radius: 9999px;
+  background: rgba(53,37,205,.06); color: var(--tf-primary);
+  border: 1px solid rgba(53,37,205,.1);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 12px;
+  margin-left: 10px;
+}
+
+/* --- Empty state --- */
+.tf-empty {
+  background: var(--tf-card);
+  border: 1px dashed var(--tf-outline);
+  border-radius: var(--tf-radius);
+  padding: 44px 24px;
+  text-align: center;
+  color: var(--tf-muted);
+}
+.tf-empty .material-symbols-outlined { font-size: 40px; opacity: .35; }
+.tf-empty-title { font-weight: 700; font-size: 15px; color: var(--tf-on-surface); margin-top: 10px; }
+.tf-empty-sub { font-size: 13px; margin-top: 4px; }
+
+/* --- ترويسة الصفحة --- */
+.tf-page-head { margin-bottom: 8px; padding-bottom: 16px; border-bottom: 1px solid var(--tf-outline); }
+.tf-page-title { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; margin: 0; color: var(--tf-on-surface); }
+.tf-page-sub { color: var(--tf-muted); font-size: 14.5px; margin-top: 6px; font-weight: 450; }
+
+/* --- Chips للمهارات --- */
+.tf-chip {
+  display: inline-block;
+  background: #f8fafc; border: 1px solid var(--tf-outline);
+  color: #334155;
+  border-radius: 8px; padding: 4px 10px;
+  font-size: 12px; font-weight: 600;
+  margin: 0 0 6px 6px;
+}
+
+/* --- ملف المرشح --- */
+.tf-profile-name { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; margin: 0; color: var(--tf-on-surface); line-height: 1.35; overflow-wrap: break-word; }
+.tf-profile-meta { color: var(--tf-secondary-text); font-size: 14px; margin-top: 6px; font-weight: 500; }
+.tf-contact-line { font-size: 13.5px; color: var(--tf-secondary-text); margin-top: 12px; }
+.tf-contact-line .material-symbols-outlined { font-size: 17px; color: var(--tf-muted); margin-left: 5px; }
+
+/* --- Section heading داخل الصفحات --- */
+.tf-section { font-size: 16px; font-weight: 700; margin: 4px 0 12px; color: var(--tf-on-surface); letter-spacing: -0.01em; }
+
+/* ============================================================
+   كرت: مجالات المتقدمين ونسبة تطابقهم مع الوظائف
+   ============================================================ */
+.tf-fm-card {
+  background: var(--tf-card);
+  border: 1px solid rgba(226, 232, 240, 0.7);
+  border-radius: var(--tf-radius);
+  box-shadow: var(--tf-shadow);
+  padding: 22px 24px;
+  direction: rtl;
+}
+.tf-fm-head { border-bottom: 1px solid var(--tf-outline); padding-bottom: 14px; margin-bottom: 6px; }
+.tf-fm-title { font-size: 17px; font-weight: 700; color: var(--tf-on-surface); letter-spacing: -0.01em; }
+.tf-fm-sub { font-size: 13px; color: var(--tf-muted); margin-top: 4px; font-weight: 500; }
+
+/* صف العناوين — يحاذي أعمدة الصفوف */
+.tf-fm-cols {
+  display: flex; align-items: center; gap: 14px;
+  padding: 10px 2px 6px; font-size: 11px; font-weight: 700;
+  color: var(--tf-muted); text-transform: none; letter-spacing: .01em;
+}
+.tf-fm-col-name  { flex: 0 0 150px; text-align: right; }
+.tf-fm-col-bar   { flex: 1 1 auto; text-align: center; }
+.tf-fm-col-count { flex: 0 0 96px; text-align: left; }
+
+/* صف المجال */
+.tf-fm-row {
+  display: flex; align-items: center; gap: 14px;
+  padding: 12px 2px;
+  border-top: 1px solid rgba(226, 232, 240, 0.55);
+}
+.tf-fm-name {
+  flex: 0 0 150px; display: flex; align-items: center; gap: 9px;
+  font-size: 14px; font-weight: 600; color: var(--tf-on-surface);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tf-fm-dot { width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; display: inline-block; }
+.tf-fm-bar { flex: 1 1 auto; min-width: 80px; }
+.tf-fm-track {
+  height: 10px; background: #EEF1F6; border-radius: 9999px; overflow: hidden;
+}
+.tf-fm-fill { height: 100%; border-radius: 9999px; transition: width .3s ease; }
+.tf-fm-pct { flex: 0 0 46px; text-align: center; font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.tf-fm-count {
+  flex: 0 0 96px; text-align: center;
+  font-size: 12px; font-weight: 600; color: var(--tf-secondary-text);
+  background: #F1F5F9; border: 1px solid var(--tf-outline);
+  border-radius: 8px; padding: 4px 0;
+}
+
+/* ملخص أعلى/أضعف مجال */
+.tf-fm-summary { display: flex; gap: 14px; margin-top: 18px; }
+.tf-fm-sum {
+  flex: 1 1 0; border: 1px solid var(--tf-outline); border-radius: var(--tf-radius-sm);
+  padding: 14px 16px;
+}
+.tf-fm-sum-label { font-size: 11px; font-weight: 700; color: var(--tf-muted); }
+.tf-fm-sum-field { font-size: 15px; font-weight: 700; color: var(--tf-on-surface); margin-top: 4px; }
+.tf-fm-sum-pct { font-size: 22px; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+/* Legend */
+.tf-fm-legend {
+  display: flex; flex-wrap: wrap; gap: 18px; margin-top: 16px;
+  padding-top: 14px; border-top: 1px solid var(--tf-outline);
+  font-size: 12px; color: var(--tf-secondary-text); font-weight: 600;
+}
+.tf-fm-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.tf-fm-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+/* استجابة للشاشات الضيقة */
+@media (max-width: 640px) {
+  .tf-fm-col-name, .tf-fm-name { flex-basis: 96px; }
+  .tf-fm-col-count, .tf-fm-count { flex-basis: 72px; }
+  .tf-fm-summary { flex-direction: column; }
+}

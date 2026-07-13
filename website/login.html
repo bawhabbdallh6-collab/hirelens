@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html class="scroll-smooth" dir="rtl" lang="ar">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>تسجيل الدخول — HireLens</title>
+<meta name="description" content="تسجيل الدخول إلى لوحة تحكم HireLens لإدارة الوظائف والمرشحين والسير الذاتية."/>
+<script src="https://cdn.tailwindcss.com?plugins=forms"></script>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          "surface": "#f7f9fb",
+          "surface-subtle": "#f1f5f9",
+          "on-surface": "#191c1e",
+          "on-surface-variant": "#45464d",
+          "outline-variant": "#c6c6cd",
+          "primary": "#131b2e",
+          "secondary": "#4e45d5",
+          "success-emerald": "#10b981"
+        }
+      }
+    }
+  }
+</script>
+<style>
+  body { font-family: 'IBM Plex Sans Arabic', 'Tajawal', 'Segoe UI', sans-serif; background-color: #f7f9fb; }
+  .ai-gradient { background: linear-gradient(135deg, #4338ca 0%, #3b82f6 100%); }
+  .material-symbols-outlined { font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24; }
+</style>
+</head>
+<body class="antialiased text-on-surface min-h-screen flex flex-col">
+
+<!-- Header مبسط -->
+<nav class="w-full bg-surface/80 backdrop-blur-md border-b border-outline-variant/30">
+  <div class="flex justify-between items-center px-6 lg:px-8 py-4 max-w-[1440px] mx-auto">
+    <a href="index.html" class="text-2xl font-bold text-primary">HireLens</a>
+    <a href="index.html" class="text-sm font-bold text-on-surface-variant hover:text-secondary transition-colors flex items-center gap-1">
+      <span class="material-symbols-outlined text-[18px]">arrow_forward</span> رجوع للموقع الرئيسي
+    </a>
+  </div>
+</nav>
+
+<!-- بطاقة تسجيل الدخول -->
+<main class="flex-1 flex items-center justify-center px-6 py-14 relative overflow-hidden">
+  <div class="absolute -top-24 left-1/2 -translate-x-1/2 w-[480px] h-[480px] bg-secondary/10 rounded-full blur-3xl pointer-events-none"></div>
+
+  <div class="w-full max-w-[440px] relative z-10">
+    <div class="text-center mb-8">
+      <div class="text-3xl font-bold text-secondary mb-2">HireLens</div>
+      <h1 class="text-2xl font-bold text-primary">تسجيل الدخول إلى HireLens</h1>
+      <p class="text-on-surface-variant text-[15px] mt-2">ادخل إلى لوحة التحكم لإدارة الوظائف والمرشحين والسير الذاتية.</p>
+    </div>
+
+    <div class="bg-white rounded-3xl shadow-lg border border-outline-variant/30 p-8">
+      <form id="loginForm" onsubmit="return handleLogin(event)">
+        <div class="mb-5">
+          <label class="block text-sm font-bold mb-1.5" for="email">البريد الإلكتروني</label>
+          <input class="w-full rounded-lg border-outline-variant focus:border-secondary focus:ring-secondary/20" id="email" name="email" type="email" required placeholder="you@company.com" dir="ltr" style="text-align:right" autocomplete="username"/>
+        </div>
+        <div class="mb-2">
+          <label class="block text-sm font-bold mb-1.5" for="password">كلمة المرور</label>
+          <input class="w-full rounded-lg border-outline-variant focus:border-secondary focus:ring-secondary/20" id="password" name="password" type="password" required placeholder="••••••••" autocomplete="current-password"/>
+        </div>
+        <div class="text-left mb-6">
+          <span class="text-xs text-on-surface-variant/60 cursor-not-allowed select-none" title="قريبًا">نسيت كلمة المرور؟ <span class="bg-surface-subtle px-2 py-0.5 rounded-full font-bold">قريبًا</span></span>
+        </div>
+        <button type="submit" id="loginBtn" class="w-full ai-gradient text-white py-3.5 rounded-xl font-bold hover:shadow-lg transition-all flex items-center justify-center gap-2">
+          <span class="material-symbols-outlined text-[20px]">login</span> تسجيل الدخول
+        </button>
+        <p id="redirectMsg" class="hidden text-center text-success-emerald font-bold text-sm mt-4">
+          ✓ سيتم تحويلك إلى لوحة التحكم…
+        </p>
+      </form>
+    </div>
+
+    <p class="text-center text-xs text-on-surface-variant mt-6">
+      الترشيح آلي ومبدئي، والقرار النهائي دائمًا لمسؤول التوظيف.
+    </p>
+    <p class="text-center text-xs text-on-surface-variant mt-2">
+      ليس لديك حساب؟ <a href="index.html#contact" class="text-secondary font-bold hover:underline">احجز ديمو</a>
+    </p>
+  </div>
+</main>
+
+<footer class="w-full py-5 bg-white border-t border-outline-variant/50">
+  <div class="text-center text-on-surface-variant text-xs">© 2026 HireLens — <a href="privacy.html" class="hover:text-secondary">سياسة الخصوصية</a> · <a href="terms.html" class="hover:text-secondary">شروط الاستخدام</a></div>
+</footer>
+
+<script>
+  // عنوان لوحة التحكم الحقيقية (Streamlit)
+  // TODO: replace with https://app.hirelens.sa in production
+  const APP_URL = "http://localhost:8501";
+
+  // الموقع static بلا Backend — التحقق الفعلي يتم في لوحة التحكم نفسها.
+  // هذه الصفحة واجهة رسمية تحوّل المستخدم إلى التطبيق فقط، ولا تتحقق من البيانات ولا ترسلها لأي مكان.
+  function handleLogin(event) {
+    event.preventDefault();
+    document.getElementById('redirectMsg').classList.remove('hidden');
+    document.getElementById('loginBtn').disabled = true;
+    document.getElementById('loginBtn').style.opacity = '0.7';
+    setTimeout(() => { window.location.href = APP_URL; }, 1200);
+    return false;
+  }
+</script>
+</body>
+</html>
