@@ -21,10 +21,20 @@ import extract_text  # noqa: E402
 import file_security  # noqa: E402
 import job_validation  # noqa: E402
 import rbac  # noqa: E402
+import runtime_security  # noqa: E402
 import safe_log  # noqa: E402
 import storage  # noqa: E402
 
 st.set_page_config(page_title="HireLens — فلترة السير الذاتية", page_icon="🎯", layout="wide")
+
+# ---------- بوابة أمان بيئة التشغيل (Client Hardening) — قبل أي شيء آخر ----------
+# في production بإعداد غير آمن (legacy/مفاتيح ناقصة/DEBUG): إيقاف كامل Fail-Closed —
+# لا داشبورد، لا صفحة دخول، لا استعلامات بيانات. تُعرض أسماء الإعدادات فقط، لا قيمها.
+_runtime_report = runtime_security.current_runtime_report()
+if not _runtime_report["ok"]:
+    st.error(runtime_security.RUNTIME_SECURITY_MESSAGE_AR)
+    st.caption("الإعدادات المطلوب مراجعتها: " + "، ".join(_runtime_report["errors"]))
+    st.stop()
 
 
 _USER_SCOPED_KEYS = {

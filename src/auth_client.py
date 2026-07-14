@@ -58,6 +58,7 @@ class AuthSettings:
     public_key: str = field(repr=False)
     legacy_username: str = field(repr=False)
     legacy_password: str = field(repr=False)
+    app_env: str = "development"
 
 
 def current_settings() -> AuthSettings:
@@ -67,6 +68,7 @@ def current_settings() -> AuthSettings:
         public_key=config.SUPABASE_PUBLISHABLE_KEY or config.SUPABASE_ANON_KEY,
         legacy_username=config.DASHBOARD_USERNAME,
         legacy_password=config.DASHBOARD_PASSWORD,
+        app_env=(getattr(config, "APP_ENV", "development") or "development").strip().lower(),
     )
 
 
@@ -85,6 +87,11 @@ def auth_config_status(settings: AuthSettings | None = None) -> dict:
     if settings.provider not in VALID_AUTH_PROVIDERS:
         return {"ok": False, "status": "config_error", "error_code": "AUTH_PROVIDER_INVALID"}
     if settings.provider == "legacy":
+        # Client Hardening: legacy ممنوع نهائيًا في production — لا sign_in ولا restore
+        # ولا أي fallback، حتى لو تجاوز أحدٌ بوابة app.py (دفاع في العمق).
+        if settings.app_env == "production":
+            return {"ok": False, "status": "config_error",
+                    "error_code": "AUTH_PROVIDER_LEGACY_FORBIDDEN"}
         if not (_configured(settings.legacy_username) and _configured(settings.legacy_password)):
             return {"ok": False, "status": "config_error", "error_code": "LEGACY_AUTH_CONFIG_MISSING"}
         return {"ok": True, "status": "configured", "provider": "legacy"}

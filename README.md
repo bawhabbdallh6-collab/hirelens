@@ -35,7 +35,7 @@ resume-screening/
 cd resume-screening
 python -m venv venv
 .\venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements.lock   # الإصدارات الدقيقة المختبرة (للمطورين: requirements.txt)
 copy .env.example .env     # ثم عبّئ القيم
 
 # معالجة السير (دورة واحدة — أول مرة سيفتح المتصفح لموافقة Gmail)

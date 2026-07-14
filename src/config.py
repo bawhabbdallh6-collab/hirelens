@@ -40,8 +40,13 @@ SUPABASE_PUBLISHABLE_KEY = _get("SUPABASE_PUBLISHABLE_KEY")
 SUPABASE_ANON_KEY = _get("SUPABASE_ANON_KEY")
 SUPABASE_STORAGE_BUCKET = _get("SUPABASE_STORAGE_BUCKET", "cvs")
 
+# ===== بيئة التشغيل =====
+# development (الافتراضي) | test | production — في production تُفرض قواعد أمان صارمة
+# عبر src/runtime_security.py (منع legacy، منع DEBUG_DASHBOARD، إلزام مفاتيح Supabase).
+APP_ENV = _get("APP_ENV", "development").strip().lower()
+
 # ===== المصادقة =====
-# supabase هو الوضع الافتراضي. legacy انتقال مؤقت للتطوير فقط وسيُحذف بعد اعتماد Auth.
+# supabase هو الوضع الافتراضي. legacy انتقال مؤقت للتطوير فقط — ممنوع في production.
 AUTH_PROVIDER = _get("AUTH_PROVIDER", "supabase").lower()
 
 # ===== Gmail =====

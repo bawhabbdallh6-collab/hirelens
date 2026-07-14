@@ -24,6 +24,7 @@ Thumbs.db
 
 # تقارير/ملفات مرشحين — لا تُرفع أبدًا (بيانات شخصية)
 *.xlsx
+*.xls
 exports/
 uploads/
 *.pdf

@@ -83,8 +83,9 @@
    ```powershell
    python -m venv venv
    .\venv\Scripts\activate
-   pip install -r requirements.txt
+   pip install -r requirements.lock
    ```
+   (`requirements.lock` = الإصدارات الدقيقة المختبرة؛ `requirements.txt` قائمة المطورين المباشرة)
 3. انسخ `.env.example` باسم `.env` وعبّئ القيم التي جمعتها في الخطوات 1-3.
 
 ---
@@ -119,6 +120,6 @@ POLL_INTERVAL_MINUTES=5
 - [ ] `SUPABASE_URL` و `SUPABASE_SERVICE_KEY` في ملف `.env`
 - [ ] `ANTHROPIC_API_KEY` في ملف `.env`
 - [ ] ملف `credentials.json` داخل مجلد المشروع
-- [ ] Python مثبت + `pip install -r requirements.txt` نجح
+- [ ] Python مثبت + `pip install -r requirements.lock` نجح
 
 عند إكمالها أخبرني: **"جاهز"** — وننتقل لبناء: Gmail client → AI parser → Matching → Dashboard.
