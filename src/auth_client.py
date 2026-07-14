@@ -15,30 +15,26 @@ from typing import Any
 from supabase import ClientOptions, create_client
 
 import config
+import rbac
 
 
 LOGIN_FAILURE_MESSAGE = "تعذر تسجيل الدخول. تحقق من البريد الإلكتروني وكلمة المرور."
 INACTIVE_ACCOUNT_MESSAGE = "هذا الحساب غير مفعّل. تواصل مع مسؤول النظام."
 AUTH_CONFIG_MESSAGE = "إعداد Supabase Auth غير مكتمل. أضف رابط المشروع والمفتاح العام ثم أعد المحاولة."
 LEGACY_CONFIG_MESSAGE = "إعداد تسجيل الدخول المحلي المؤقت غير مكتمل."
+PROFILE_ACCESS_MESSAGE = rbac.PROFILE_PERMISSIONS_UNAVAILABLE_MESSAGE
 
 VALID_AUTH_PROVIDERS = frozenset({"supabase", "legacy"})
-VALID_PROFILE_ROLES = frozenset({"owner", "admin", "recruiter", "viewer"})
+VALID_PROFILE_ROLES = frozenset(rbac.VALID_ROLES)
 REFRESH_SKEW_SECONDS = 60
 PROFILE_RECHECK_SECONDS = 300
 LOGIN_COOLDOWN_SECONDS = 1.0
-
-PROFILE_ROLE_LABELS_AR = {
-    "owner": "المالك",
-    "admin": "مدير",
-    "recruiter": "مسؤول توظيف",
-    "viewer": "مشاهد",
-    "legacy": "دخول محلي مؤقت",
-}
+AUTH_SESSION_VERSION = 2
 
 # Explicitly scoped keys: sign_out never calls session_state.clear().
 AUTH_SESSION_KEYS = frozenset({
     "authenticated",
+    "auth_session_version",
     "auth_session_provider",
     "auth_user_id",
     "auth_email",
@@ -124,8 +120,7 @@ def clear_auth_session(state: MutableMapping[str, Any]) -> None:
 
 def profile_role_label(role: Any) -> str | None:
     """Return the Arabic UI label only for an explicitly known role."""
-    normalized = str(role or "").strip().lower()
-    return PROFILE_ROLE_LABELS_AR.get(normalized)
+    return rbac.role_label_ar(role)
 
 
 def _clear_profile_state(state: MutableMapping[str, Any]) -> None:
@@ -173,6 +168,7 @@ def _session_values(response: Any, now: float) -> dict | None:
         return None
     return {
         "authenticated": True,
+        "auth_session_version": AUTH_SESSION_VERSION,
         "auth_session_provider": "supabase",
         "auth_user_id": str(user_id),
         "auth_email": _mask_email(_read(user, "email")),
@@ -237,14 +233,18 @@ def _apply_profile(state: MutableMapping[str, Any], client: Any, user_id: str,
         _store_profile_state(
             state, status="profile_error", checked_at=checked_at)
         return {
-            "ok": True,
+            "ok": False,
             "status": "profile_error",
             "error_code": "AUTH_PROFILE_LOAD_FAILED",
         }
     if fetch_status == "profile_missing" or profile is None:
         _store_profile_state(
             state, status="profile_missing", checked_at=checked_at)
-        return {"ok": True, "status": "profile_missing"}
+        return {
+            "ok": False,
+            "status": "profile_missing",
+            "error_code": "AUTH_PROFILE_MISSING",
+        }
 
     if profile.get("is_active") is False:
         try:
@@ -267,7 +267,7 @@ def _apply_profile(state: MutableMapping[str, Any], client: Any, user_id: str,
             is_active=True if profile.get("is_active") is True else None,
         )
         return {
-            "ok": True,
+            "ok": False,
             "status": "profile_error",
             "error_code": "AUTH_PROFILE_INVALID",
         }
@@ -354,10 +354,13 @@ def sign_in(email: Any, password: Any, state: MutableMapping[str, Any], *,
         clear_auth_session(state)
         state.update({
             "authenticated": True,
+            "auth_session_version": AUTH_SESSION_VERSION,
             "auth_session_provider": "legacy",
             "auth_user_id": None,
             "auth_email": _mask_email(identifier),
-            "auth_role": "legacy",
+            # Temporary rollback-only fallback: owner is assigned only after
+            # the configured Legacy credentials have succeeded above.
+            "auth_role": "owner",
             "auth_full_name": None,
             "auth_is_active": True,
             "auth_profile_status": "legacy",
@@ -432,6 +435,9 @@ def restore_session(state: MutableMapping[str, Any], *,
         return config_status
     if not state.get("authenticated"):
         return {"ok": False, "status": "unauthenticated"}
+    if state.get("auth_session_version") != AUTH_SESSION_VERSION:
+        clear_auth_session(state)
+        return {"ok": False, "status": "unauthenticated"}
     if state.get("auth_session_provider") != settings.provider:
         clear_auth_session(state)
         return {"ok": False, "status": "unauthenticated"}
@@ -439,6 +445,16 @@ def restore_session(state: MutableMapping[str, Any], *,
         clear_auth_session(state)
         return {"ok": False, "status": "inactive", "error_code": "AUTH_ACCOUNT_INACTIVE"}
     if settings.provider == "legacy":
+        role = rbac.effective_role(
+            authenticated=state.get("authenticated") is True,
+            provider=state.get("auth_session_provider"),
+            role=state.get("auth_role"),
+            profile_status=state.get("auth_profile_status"),
+            is_active=state.get("auth_is_active"),
+        )
+        if role != rbac.OWNER:
+            clear_auth_session(state)
+            return {"ok": False, "status": "unauthenticated"}
         return {"ok": True, "status": "success", "provider": "legacy"}
 
     required = ("auth_user_id", "access_token", "refresh_token", "expires_at")
@@ -468,39 +484,79 @@ def restore_session(state: MutableMapping[str, Any], *,
             _store_profile_state(
                 state, status="profile_error", checked_at=now_value)
             return {
-                "ok": True,
+                "ok": False,
                 "status": "profile_error",
                 "error_code": "AUTH_PROFILE_LOAD_FAILED",
             }
         return _load_profile_for_session(
             state, client, profile_loader=profile_loader, now=now_value)
-    return {"ok": True, "status": state.get("auth_profile_status") or "success"}
+    role = rbac.effective_role(
+        authenticated=state.get("authenticated") is True,
+        provider=state.get("auth_session_provider"),
+        role=state.get("auth_role"),
+        profile_status=state.get("auth_profile_status"),
+        is_active=state.get("auth_is_active"),
+    )
+    if role is None:
+        status = state.get("auth_profile_status") or "profile_error"
+        return {
+            "ok": False,
+            "status": status if status in {"profile_missing", "profile_error"}
+            else "profile_error",
+            "error_code": "AUTH_PROFILE_UNAVAILABLE",
+        }
+    return {"ok": True, "status": "loaded"}
 
 
 def is_authenticated(state: MutableMapping[str, Any], *,
                      settings: AuthSettings | None = None,
                      now: float | None = None) -> bool:
     settings = settings or current_settings()
-    if not state.get("authenticated") or state.get("auth_session_provider") != settings.provider:
+    if not auth_config_status(settings)["ok"]:
+        return False
+    if (not state.get("authenticated")
+            or state.get("auth_session_version") != AUTH_SESSION_VERSION
+            or state.get("auth_session_provider") != settings.provider):
         return False
     if settings.provider == "legacy":
-        return True
+        return rbac.effective_role(
+            authenticated=True,
+            provider=state.get("auth_session_provider"),
+            role=state.get("auth_role"),
+            profile_status=state.get("auth_profile_status"),
+            is_active=state.get("auth_is_active"),
+        ) == rbac.OWNER
     try:
         expires_at = int(state.get("expires_at") or 0)
     except (TypeError, ValueError):
         return False
     now_value = float(now if now is not None else time.time())
-    return bool(state.get("auth_user_id") and state.get("access_token")
+    role = rbac.effective_role(
+        authenticated=True,
+        provider=state.get("auth_session_provider"),
+        role=state.get("auth_role"),
+        profile_status=state.get("auth_profile_status"),
+        is_active=state.get("auth_is_active"),
+    )
+    return bool(role and state.get("auth_user_id") and state.get("access_token")
                 and state.get("refresh_token") and expires_at > now_value)
 
 
 def get_current_user(state: MutableMapping[str, Any]) -> dict | None:
-    if not state.get("authenticated"):
+    role = rbac.effective_role(
+        authenticated=state.get("authenticated") is True,
+        provider=state.get("auth_session_provider"),
+        role=state.get("auth_role"),
+        profile_status=state.get("auth_profile_status"),
+        is_active=state.get("auth_is_active"),
+    )
+    if (state.get("auth_session_version") != AUTH_SESSION_VERSION
+            or role is None):
         return None
     return {
         "id": state.get("auth_user_id"),
         "email": state.get("auth_email"),
-        "role": state.get("auth_role"),
+        "role": role,
         "full_name": state.get("auth_full_name"),
         "is_active": state.get("auth_is_active"),
         "profile_status": state.get("auth_profile_status"),

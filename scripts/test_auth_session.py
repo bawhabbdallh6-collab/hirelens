@@ -164,6 +164,7 @@ def active_profile(_client, _user_id):
 def valid_state(expires_at=5000, checked_at=1000):
     state = {
         "authenticated": True,
+        "auth_session_version": auth_client.AUTH_SESSION_VERSION,
         "auth_session_provider": "supabase",
         "auth_user_id": "user-1",
         "auth_email": "us***@example.com",
@@ -319,18 +320,20 @@ class AuthSessionTests(unittest.TestCase):
         self.assertFalse(state.get("authenticated"))
         self.assertNotIn("access_token", state)
 
-    def test_14_missing_profile_allows_development_login_with_warning_state(self):
+    def test_14_missing_profile_fails_closed_without_viewer_fallback(self):
         state = {}
         result = auth_client.sign_in(
             "user@example.com", "secret", state, settings=SUPABASE_SETTINGS,
             client_factory=FakeFactory(FakeClient(FakeAuth())),
             profile_loader=lambda _client, _uid: None, now=1000)
-        self.assertTrue(result["ok"])
+        self.assertFalse(result["ok"])
         self.assertEqual(result["status"], "profile_missing")
         self.assertTrue(state["authenticated"])
         self.assertEqual(state["auth_profile_status"], "profile_missing")
         self.assertIsNone(state["auth_role"])
         self.assertNotEqual(state["auth_role"], "viewer")
+        self.assertFalse(auth_client.is_authenticated(
+            state, settings=SUPABASE_SETTINGS, now=1000))
 
     def test_15_invalid_role_is_profile_error_without_viewer_fallback(self):
         state = {}
@@ -339,7 +342,7 @@ class AuthSessionTests(unittest.TestCase):
             client_factory=FakeFactory(FakeClient(FakeAuth())),
             profile_loader=lambda _client, _uid: {
                 "role": "owner-from-metadata", "is_active": True}, now=1000)
-        self.assertTrue(result["ok"])
+        self.assertFalse(result["ok"])
         self.assertEqual(result["status"], "profile_error")
         self.assertEqual(state["auth_profile_status"], "profile_error")
         self.assertIsNone(state["auth_role"])
@@ -355,6 +358,10 @@ class AuthSessionTests(unittest.TestCase):
             settings=LEGACY_SETTINGS, client_factory=forbidden_factory, now=1000)
         self.assertTrue(result["ok"])
         self.assertEqual(state["auth_session_provider"], "legacy")
+        self.assertEqual(state["auth_role"], "owner")
+        self.assertEqual(state["auth_profile_status"], "legacy")
+        self.assertEqual(
+            state["auth_session_version"], auth_client.AUTH_SESSION_VERSION)
         self.assertNotIn("access_token", state)
 
     def test_17_tokens_are_not_returned_by_current_user_or_results(self):
@@ -463,11 +470,54 @@ class AuthSessionTests(unittest.TestCase):
         result = auth_client.sign_in(
             "user@example.com", "secret", state, settings=SUPABASE_SETTINGS,
             client_factory=FakeFactory(client), now=1000)
-        self.assertTrue(result["ok"])
+        self.assertFalse(result["ok"])
         self.assertEqual(result["status"], "profile_error")
         self.assertEqual(state["auth_profile_status"], "profile_error")
         self.assertIsNone(state["auth_role"])
         self.assertNotIn(raw_error, repr(result))
+
+    def test_32_old_unversioned_session_is_rejected_without_promotion(self):
+        state = valid_state()
+        state.pop("auth_session_version")
+        result = auth_client.restore_session(
+            state, settings=SUPABASE_SETTINGS, now=1000)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "unauthenticated")
+        self.assertFalse(state.get("authenticated"))
+
+    def test_33_valid_legacy_login_is_authenticated_as_owner(self):
+        state = {}
+        result = auth_client.sign_in(
+            "legacy-user", "legacy-password", state,
+            settings=LEGACY_SETTINGS, now=1000)
+        self.assertTrue(result["ok"])
+        self.assertTrue(auth_client.is_authenticated(
+            state, settings=LEGACY_SETTINGS, now=1000))
+        self.assertEqual(auth_client.get_current_user(state)["role"], "owner")
+
+    def test_34_forged_legacy_state_without_version_is_rejected(self):
+        state = {
+            "authenticated": True,
+            "auth_session_provider": "legacy",
+            "auth_role": "owner",
+            "auth_profile_status": "legacy",
+            "auth_is_active": True,
+        }
+        self.assertFalse(auth_client.is_authenticated(
+            state, settings=LEGACY_SETTINGS, now=1000))
+        result = auth_client.restore_session(
+            state, settings=LEGACY_SETTINGS, now=1000)
+        self.assertFalse(result["ok"])
+        self.assertIsNone(auth_client.get_current_user(state))
+
+    def test_35_profile_error_current_user_is_not_exposed(self):
+        state = valid_state()
+        state.update({
+            "auth_role": None,
+            "auth_profile_status": "profile_error",
+            "auth_is_active": None,
+        })
+        self.assertIsNone(auth_client.get_current_user(state))
 
     def test_26_new_login_clears_stale_role_before_profile_load(self):
         state = valid_state()
@@ -575,7 +625,7 @@ class AuthSessionTests(unittest.TestCase):
             state, settings=SUPABASE_SETTINGS,
             client_factory=FakeFactory(FakeClient(FakeAuth())),
             profile_loader=failing_profile_loader, now=1000)
-        self.assertTrue(result["ok"])
+        self.assertFalse(result["ok"])
         self.assertEqual(result["status"], "profile_error")
         self.assertEqual(state["auth_profile_status"], "profile_error")
         self.assertIsNone(state["auth_role"])

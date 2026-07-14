@@ -69,7 +69,7 @@ _CSS = f"""
 
 
 def _login_form() -> None:
-    provider = (config.AUTH_PROVIDER or "supabase").lower()
+    provider = (config.AUTH_PROVIDER or "supabase").strip().lower()
     is_legacy = provider == "legacy"
     st.markdown('<div class="ps-login-card">', unsafe_allow_html=True)
     with st.container(border=True, key="tfcard_publogin"):
@@ -95,8 +95,8 @@ def _login_form() -> None:
             result = auth_client.sign_in(u, p, st.session_state)
             if result.get("ok"):
                 st.rerun()
-            elif result.get("status") == "inactive":
-                st.error(auth_client.INACTIVE_ACCOUNT_MESSAGE)
+            elif result.get("status") in {"inactive", "profile_missing", "profile_error"}:
+                st.error(auth_client.PROFILE_ACCESS_MESSAGE)
             elif result.get("status") == "config_error":
                 st.error(auth_client.LEGACY_CONFIG_MESSAGE if is_legacy
                          else auth_client.AUTH_CONFIG_MESSAGE)
