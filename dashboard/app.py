@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import hmac
 import html as _html
 import sys
 import time
@@ -17,6 +16,7 @@ import streamlit.components.v1 as components
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import config  # noqa: E402
+import auth_client  # noqa: E402
 import extract_text  # noqa: E402
 import file_security  # noqa: E402
 import job_validation  # noqa: E402
@@ -55,29 +55,36 @@ else:  # احتياط إن حُذف ملف الستايل
       th, td {text-align: right !important;}
     </style>""", unsafe_allow_html=True)
 
-# إيقاف واضح إذا كانت مفاتيح Supabase غير معبأة (بدل traceback غامض)
-try:
-    config.check_required("SUPABASE_URL", "SUPABASE_SERVICE_KEY")
-except RuntimeError as e:
-    st.error(f"⚙️ {e}")
-    st.stop()
-
-
 # ---------- Guard موحّد: موقع عام قبل الدخول · داشبورد بعده ----------
-if not (config.DASHBOARD_USERNAME and config.DASHBOARD_PASSWORD):
-    st.error("⚙️ حماية الداشبورد غير مهيأة — أضف DASHBOARD_USERNAME و DASHBOARD_PASSWORD "
-             "إلى ملف .env ثم أعد تشغيل الداشبورد. لن تُعرض أي بيانات قبل ذلك.")
-    st.stop()
-
-if not st.session_state.get("authenticated"):
+auth_gate = auth_client.restore_session(st.session_state)
+if not auth_gate.get("ok") or not auth_client.is_authenticated(st.session_state):
     import public_site  # noqa: E402
     # Streamlit 1.58: إن خلا أول تشغيل للجلسة من أي عنصر sidebar فلن يُركَّب أبدًا
     # بعد الدخول. لا تستخدم st.empty() هنا — placeholder فارغ يُشذَّب أحيانًا ويسقط
     # التركيب؛ عنصر markdown حقيقي (غير مرئي) يضمنه، وCSS الموقع العام يخفي الـ sidebar.
     with st.sidebar:
         st.markdown('<span style="display:none">.</span>', unsafe_allow_html=True)
+    if auth_gate.get("status") == "inactive":
+        st.error(auth_client.INACTIVE_ACCOUNT_MESSAGE)
+    elif auth_gate.get("status") == "session_expired":
+        st.warning("انتهت جلسة تسجيل الدخول. سجّل الدخول مجددًا.")
     public_site.render_public_site()
     st.stop()   # لا يُعرض أي محتوى داشبورد ولا sidebar قبل تسجيل الدخول
+
+# فحص عميل الخادم بعد بوابة الهوية فقط؛ لا يُستخدم service-role لتسجيل الدخول.
+try:
+    config.check_required("SUPABASE_URL", "SUPABASE_SERVICE_KEY")
+except RuntimeError:
+    st.error("⚙️ إعداد اتصال قاعدة البيانات الخادمي غير مكتمل.")
+    if st.button("تسجيل الخروج", key="backend_config_logout"):
+        auth_client.sign_out(st.session_state)
+        st.rerun()
+    st.stop()
+
+if st.session_state.get("auth_profile_status") == "profile_missing":
+    st.warning("تم تسجيل الدخول، لكن ملف الصلاحيات غير مكتمل.")
+elif st.session_state.get("auth_profile_status") == "profile_error":
+    st.warning("تم تسجيل الدخول، لكن تعذر تحميل ملف الصلاحيات.")
 
 # تثبيت Sidebar الداشبورد فقط بعد تسجيل الدخول. نبقيها داخل flex flow الخاص
 # بـStreamlit كي يظل عرضها (القابل للتغيير) محجوزًا ولا يدخل المحتوى الرئيسي تحتها.
@@ -1671,6 +1678,13 @@ PAGES = {
 with st.sidebar:
     st.markdown('<div class="tf-brand"><p class="tf-brand-title">HireLens</p>'
                 '<p class="tf-brand-sub">فرز السير الذاتية بذكاء</p></div>', unsafe_allow_html=True)
+    current_user = auth_client.get_current_user(st.session_state) or {}
+    user_label = current_user.get("full_name") or current_user.get("email")
+    if user_label:
+        st.caption(str(user_label))
+    role_label = auth_client.profile_role_label(current_user.get("role"))
+    if role_label:
+        st.caption(f"الدور: {role_label}")
     if "page" not in st.session_state:
         st.session_state["page"] = "نظرة عامة"
     page = st.radio("الصفحات", list(PAGES.keys()),
@@ -1684,7 +1698,7 @@ with st.sidebar:
     st.markdown('<div class="tf-sidebar-note">الترشيح آلي ومبدئي، والقرار النهائي دائمًا لمسؤول التوظيف.</div>',
                 unsafe_allow_html=True)
     if st.button("تسجيل الخروج", use_container_width=True):
-        st.session_state.clear()   # يمسح authenticated → يعود للموقع العام
+        auth_client.sign_out(st.session_state)
         st.rerun()
 
 PAGES[st.session_state["page"]]()

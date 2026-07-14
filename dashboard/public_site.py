@@ -5,10 +5,9 @@
 """
 from __future__ import annotations
 
-import hmac
-
 import streamlit as st
 
+import auth_client
 import config
 
 # ألوان الهوية (نفس design tokens)
@@ -70,6 +69,8 @@ _CSS = f"""
 
 
 def _login_form() -> None:
+    provider = (config.AUTH_PROVIDER or "supabase").lower()
+    is_legacy = provider == "legacy"
     st.markdown('<div class="ps-login-card">', unsafe_allow_html=True)
     with st.container(border=True, key="tfcard_publogin"):
         st.markdown(f'<div style="text-align:center;margin-bottom:10px">'
@@ -79,18 +80,28 @@ def _login_form() -> None:
                     f'<div style="color:{_C["faint"]};font-size:13px;margin-top:4px">'
                     f'ادخل إلى لوحة التحكم لإدارة الوظائف والمرشحين.</div></div>',
                     unsafe_allow_html=True)
-        with st.form("login_form"):
-            u = st.text_input("البريد الإلكتروني", placeholder="name@company.com")
-            p = st.text_input("كلمة المرور", type="password", placeholder="••••••••")
+        if is_legacy:
+            st.caption("وضع دخول محلي مؤقت للتطوير.")
+        with st.form("login_form", clear_on_submit=True):
+            u = st.text_input(
+                "اسم المستخدم" if is_legacy else "البريد الإلكتروني",
+                placeholder="اسم المستخدم" if is_legacy else "name@company.com",
+                key="auth_login_identifier")
+            p = st.text_input(
+                "كلمة المرور", type="password", placeholder="••••••••",
+                key="auth_login_password")
             submitted = st.form_submit_button("تسجيل الدخول", use_container_width=True, type="primary")
         if submitted:
-            ok = (hmac.compare_digest(u.strip(), config.DASHBOARD_USERNAME)
-                  and hmac.compare_digest(p, config.DASHBOARD_PASSWORD))
-            if ok:
-                st.session_state["authenticated"] = True
+            result = auth_client.sign_in(u, p, st.session_state)
+            if result.get("ok"):
                 st.rerun()
+            elif result.get("status") == "inactive":
+                st.error(auth_client.INACTIVE_ACCOUNT_MESSAGE)
+            elif result.get("status") == "config_error":
+                st.error(auth_client.LEGACY_CONFIG_MESSAGE if is_legacy
+                         else auth_client.AUTH_CONFIG_MESSAGE)
             else:
-                st.error("بيانات الدخول غير صحيحة")
+                st.error(auth_client.LOGIN_FAILURE_MESSAGE)
         if st.button("رجوع للموقع", use_container_width=True, key="back_to_site"):
             st.session_state["show_login"] = False
             st.rerun()
@@ -98,7 +109,7 @@ def _login_form() -> None:
 
 
 def render_public_site() -> None:
-    """يعرض الموقع العام + نموذج الدخول. لا يلمس Supabase."""
+    """يعرض الموقع العام، ويتصل بـAuth فقط عند إرسال نموذج الدخول."""
     st.markdown(_CSS, unsafe_allow_html=True)
 
     # الهيدر

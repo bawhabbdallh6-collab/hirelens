@@ -36,7 +36,13 @@ GEMINI_MODEL = _get("GEMINI_MODEL", "gemini-2.5-flash")
 # ===== Supabase =====
 SUPABASE_URL = _get("SUPABASE_URL")
 SUPABASE_SERVICE_KEY = _get("SUPABASE_SERVICE_KEY")
+SUPABASE_PUBLISHABLE_KEY = _get("SUPABASE_PUBLISHABLE_KEY")
+SUPABASE_ANON_KEY = _get("SUPABASE_ANON_KEY")
 SUPABASE_STORAGE_BUCKET = _get("SUPABASE_STORAGE_BUCKET", "cvs")
+
+# ===== المصادقة =====
+# supabase هو الوضع الافتراضي. legacy انتقال مؤقت للتطوير فقط وسيُحذف بعد اعتماد Auth.
+AUTH_PROVIDER = _get("AUTH_PROVIDER", "supabase").lower()
 
 # ===== Gmail =====
 # المسارات النسبية تُحل من جذر المشروع حتى يعمل التشغيل من أي مجلد
@@ -60,6 +66,7 @@ except ValueError:
     GMAIL_MAX_MESSAGES = 10
 
 # ===== حماية الداشبورد =====
+# تُستخدم فقط عندما AUTH_PROVIDER=legacy؛ لا تُستخدم لتسجيل دخول Supabase.
 DASHBOARD_USERNAME = _get("DASHBOARD_USERNAME")
 DASHBOARD_PASSWORD = _get("DASHBOARD_PASSWORD")
 
