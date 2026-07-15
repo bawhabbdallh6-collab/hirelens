@@ -68,7 +68,8 @@ html, body, .stApp,
   letter-spacing: normal !important;
 }
 
-[data-testid="stHeader"] { background: rgba(249, 249, 255, 0.85); backdrop-filter: blur(8px); }
+/* بلا backdrop-filter/blur: الهيدر لاصق وblur يعيد الرسم مع كل تمرير — خلفية شبه مصمتة تكفي */
+[data-testid="stHeader"] { background: rgba(249, 249, 255, 0.95); }
 
 [data-testid="stMainBlockContainer"] {
   padding-top: 3rem;
@@ -134,7 +135,7 @@ th, td { text-align: right !important; }
   border-radius: 10px;
   color: var(--tf-muted);
   font-weight: 600 !important; font-size: 14px;
-  transition: all .2s;
+  transition: background-color .15s ease, color .15s ease;
   cursor: pointer;
   margin: 0 !important;
 }
@@ -162,7 +163,7 @@ th, td { text-align: right !important; }
   border: 1px solid rgba(226, 232, 240, 0.7) !important;
   border-radius: var(--tf-radius) !important;
   box-shadow: var(--tf-shadow);
-  transition: box-shadow .25s, transform .25s;
+  transition: box-shadow .15s ease;
   padding: 22px 24px !important;
 }
 [class*="st-key-tfcard"]:hover { box-shadow: var(--tf-shadow-hover); }
@@ -195,7 +196,7 @@ th, td { text-align: right !important; }
   color: var(--tf-secondary-text);
   font-weight: 600; font-size: 13.5px;
   box-shadow: none;
-  transition: all .15s ease;
+  transition: color .15s ease, background-color .15s ease, border-color .15s ease;
   min-height: 40px;
 }
 .stButton > button:hover, .stDownloadButton > button:hover, [data-testid="stLinkButton"] a:hover {
@@ -343,7 +344,7 @@ th, td { text-align: right !important; }
   border-radius: var(--tf-radius);
   padding: 22px;
   box-shadow: var(--tf-shadow);
-  transition: all .25s;
+  transition: box-shadow .15s ease, transform .15s ease;
   position: relative; overflow: hidden;
 }
 .tf-stat:hover { box-shadow: var(--tf-shadow-hover); transform: translateY(-2px); }
@@ -527,7 +528,7 @@ th, td { text-align: right !important; }
 .tf-fm-track {
   height: 10px; background: #EEF1F6; border-radius: 9999px; overflow: hidden;
 }
-.tf-fm-fill { height: 100%; border-radius: 9999px; transition: width .3s ease; }
+.tf-fm-fill { height: 100%; border-radius: 9999px; transition: width .18s ease; }
 .tf-fm-pct { flex: 0 0 46px; text-align: center; font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .tf-fm-count {
   flex: 0 0 96px; text-align: center;
@@ -560,4 +561,97 @@ th, td { text-align: right !important; }
   .tf-fm-col-name, .tf-fm-name { flex-basis: 96px; }
   .tf-fm-col-count, .tf-fm-count { flex-basis: 72px; }
   .tf-fm-summary { flex-direction: column; }
+}
+
+/* ============================================================
+   ترويسة الصفحة الجديدة + لوحة محرك القرار + هوية الـ sidebar
+   (أنماط كانت ناقصة عن الـ HTML — ثابتة بالكامل: بلا animation
+   مستمرة، بلا blur، بلا 3D transforms — التزامًا بميزانية الأداء)
+   ============================================================ */
+.tf-page-context {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin-bottom: 10px;
+}
+.tf-page-eyebrow {
+  font-size: 10.5px; font-weight: 700; letter-spacing: .14em;
+  color: var(--tf-muted); direction: ltr;
+}
+.tf-system-state {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11px; font-weight: 700; color: #15803D;
+  background: var(--tf-success-soft); border: 1px solid #BBF7D0;
+  border-radius: 999px; padding: 3px 10px;
+}
+.tf-system-state i {
+  width: 7px; height: 7px; border-radius: 999px;
+  background: var(--tf-success); display: inline-block;
+}
+
+/* --- لوحة محرك القرار (نظرة عامة) --- */
+.tf-engine {
+  display: grid; grid-template-columns: 1.1fr 1.3fr; gap: 28px;
+  background: var(--tf-card);
+  border: 1px solid rgba(226, 232, 240, 0.7);
+  border-radius: var(--tf-radius);
+  box-shadow: var(--tf-shadow);
+  padding: 26px 28px;
+  direction: rtl;
+}
+.tf-engine-kicker {
+  font-size: 11px; font-weight: 700; letter-spacing: .06em;
+  color: var(--tf-primary);
+}
+.tf-engine-copy h2 {
+  font-size: 20px; font-weight: 700; color: var(--tf-on-surface);
+  margin: 8px 0 10px; letter-spacing: -0.02em; line-height: 1.5;
+}
+.tf-engine-copy p { font-size: 13.5px; color: var(--tf-secondary-text); line-height: 1.9; margin: 0; }
+.tf-engine-specs { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
+.tf-engine-specs > div {
+  background: #F8FAFC; border: 1px solid var(--tf-outline);
+  border-radius: 10px; padding: 8px 14px; min-width: 96px;
+}
+.tf-engine-specs span { display: block; font-size: 10.5px; font-weight: 600; color: var(--tf-muted); }
+.tf-engine-specs strong { display: block; font-size: 12.5px; font-weight: 700; color: var(--tf-on-surface); margin-top: 2px; direction: ltr; text-align: right; }
+.tf-engine-stage {
+  background: #0F172A; border-radius: 12px; padding: 18px 20px;
+  border: 1px solid #1E293B;
+}
+.tf-engine-stage-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 11px; letter-spacing: .08em; color: #94A3B8;
+  padding-bottom: 12px; border-bottom: 1px solid #1E293B; direction: ltr;
+}
+.tf-engine-stage-head b { color: #34D399; font-weight: 700; }
+.tf-engine-stack { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.tf-engine-layer {
+  display: flex; align-items: center; gap: 12px;
+  background: #1E293B; border: 1px solid #334155;
+  border-radius: 10px; padding: 10px 14px; direction: ltr;
+}
+.tf-engine-layer small { color: #64748B; font-size: 10px; font-weight: 700; letter-spacing: .08em; }
+.tf-engine-layer strong { color: #F1F5F9; font-size: 12.5px; font-weight: 700; flex: 1; }
+.tf-engine-layer span { color: #94A3B8; font-size: 10.5px; }
+.tf-engine-layer.layer-3 { border-color: rgba(99, 102, 241, 0.55); }
+.tf-engine-layer.layer-3 strong { color: #C7D2FE; }
+@media (max-width: 900px) {
+  .tf-engine { grid-template-columns: 1fr; }
+}
+
+/* --- هوية الـ sidebar --- */
+.tf-brand-row { display: flex; align-items: center; gap: 10px; }
+.tf-brand-mark {
+  width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0;
+  background: var(--tf-primary); color: #fff;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 14px; font-weight: 800; letter-spacing: .02em; direction: ltr;
+}
+.tf-brand-status {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 10.5px; font-weight: 600; color: var(--tf-muted);
+  margin-top: 10px;
+}
+.tf-brand-status i {
+  width: 6px; height: 6px; border-radius: 999px;
+  background: var(--tf-success); display: inline-block;
 }

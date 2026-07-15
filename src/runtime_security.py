@@ -79,17 +79,22 @@ def validate_runtime_security_config(*, app_env: Any, auth_provider: Any,
     return {"ok": not errors, "app_env": env, "errors": errors, "warnings": warnings}
 
 
-def current_runtime_report() -> dict:
-    """يقرأ الإعدادات الحالية من config ويقيّمها — لاستخدام app.py وpreflight."""
-    import config
+def current_runtime_report(config_module: Any | None = None) -> dict:
+    """يقيّم إعدادات config الحالية دون الاعتماد على اسم module عالمي ملتبس.
+
+    يمكن تمرير وحدة config المحلية صراحةً من نقطة التشغيل. عند عدم تمريرها يبقى
+    السلوك السابق متاحًا للسكربتات والاختبارات، مع قيم افتراضية آمنة للتوافق.
+    """
+    if config_module is None:
+        import config as config_module
 
     return validate_runtime_security_config(
-        app_env=config.APP_ENV,
-        auth_provider=config.AUTH_PROVIDER,
-        supabase_url=config.SUPABASE_URL,
-        supabase_publishable_key=config.SUPABASE_PUBLISHABLE_KEY,
-        supabase_anon_key=config.SUPABASE_ANON_KEY,
-        debug_dashboard=config.DEBUG_DASHBOARD,
-        dashboard_username=config.DASHBOARD_USERNAME,
-        dashboard_password=config.DASHBOARD_PASSWORD,
+        app_env=getattr(config_module, "APP_ENV", "development"),
+        auth_provider=getattr(config_module, "AUTH_PROVIDER", "supabase"),
+        supabase_url=getattr(config_module, "SUPABASE_URL", ""),
+        supabase_publishable_key=getattr(config_module, "SUPABASE_PUBLISHABLE_KEY", ""),
+        supabase_anon_key=getattr(config_module, "SUPABASE_ANON_KEY", ""),
+        debug_dashboard=getattr(config_module, "DEBUG_DASHBOARD", False),
+        dashboard_username=getattr(config_module, "DASHBOARD_USERNAME", ""),
+        dashboard_password=getattr(config_module, "DASHBOARD_PASSWORD", ""),
     )

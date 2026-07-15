@@ -6,16 +6,49 @@
 from __future__ import annotations
 
 import html as _html
+import importlib.util
 import sys
 import time
 from pathlib import Path
 
-import pandas as pd
+# ثبّت مسار src وحمّل config المحلي صراحةً قبل أي مكتبة خارجية.
+# هذا يمنع تعارض الاسم مع أي حزمة خارجية قد تسجّل module باسم "config".
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_SRC_DIR = (_PROJECT_ROOT / "src").resolve()
+_SRC_DIR_TEXT = str(_SRC_DIR)
+if _SRC_DIR_TEXT in sys.path:
+    sys.path.remove(_SRC_DIR_TEXT)
+sys.path.insert(0, _SRC_DIR_TEXT)
+
+
+def _load_hirelens_config():
+    expected_path = (_SRC_DIR / "config.py").resolve()
+    current = sys.modules.get("config")
+    current_path = getattr(current, "__file__", None)
+    if current is not None and current_path:
+        try:
+            if Path(current_path).resolve() == expected_path:
+                return current
+        except (OSError, RuntimeError, TypeError, ValueError):
+            pass
+
+    spec = importlib.util.spec_from_file_location("config", expected_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"تعذر تحميل ملف إعدادات HireLens: {expected_path}")
+
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["config"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+config = _load_hirelens_config()
+
+# ملاحظة أداء: pandas يُستورد كسولًا داخل صفحة السجلات فقط (استيراده يستغرق ثوانيَ
+# على بعض الأجهزة ويؤخر أول تحميل للداشبورد بلا حاجة).
 import streamlit as st
 import streamlit.components.v1 as components
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-import config  # noqa: E402
 import auth_client  # noqa: E402
 import extract_text  # noqa: E402
 import file_security  # noqa: E402
@@ -25,12 +58,12 @@ import runtime_security  # noqa: E402
 import safe_log  # noqa: E402
 import storage  # noqa: E402
 
-st.set_page_config(page_title="HireLens — فلترة السير الذاتية", page_icon="🎯", layout="wide")
+st.set_page_config(page_title="HireLens — منصة قرارات التوظيف", page_icon="H", layout="wide")
 
 # ---------- بوابة أمان بيئة التشغيل (Client Hardening) — قبل أي شيء آخر ----------
 # في production بإعداد غير آمن (legacy/مفاتيح ناقصة/DEBUG): إيقاف كامل Fail-Closed —
 # لا داشبورد، لا صفحة دخول، لا استعلامات بيانات. تُعرض أسماء الإعدادات فقط، لا قيمها.
-_runtime_report = runtime_security.current_runtime_report()
+_runtime_report = runtime_security.current_runtime_report(config)
 if not _runtime_report["ok"]:
     st.error(runtime_security.RUNTIME_SECURITY_MESSAGE_AR)
     st.caption("الإعدادات المطلوب مراجعتها: " + "، ".join(_runtime_report["errors"]))
@@ -376,7 +409,7 @@ def render_pdf_pages(path: str, max_pages: int = MAX_PREVIEW_PAGES) -> None:
         return
     st.caption(f"عدد الصفحات: {total}")
     for i, png in enumerate(pages):
-        st.image(png, caption=f"صفحة {i + 1}", use_container_width=True)
+        st.image(png, caption=f"صفحة {i + 1}", width="stretch")
     if total > max_pages:
         st.info(f"تم عرض أول {max_pages} صفحات فقط من أصل {total} صفحة.")
 
@@ -408,8 +441,44 @@ def stat_card(icon: str, label: str, value, tone: str = "indigo",
 
 def page_head(title: str, sub: str = ""):
     sub_html = f'<p class="tf-page-sub">{esc(sub)}</p>' if sub else ""
-    st.markdown(f'<div class="tf-page-head"><h1 class="tf-page-title">{esc(title)}</h1>{sub_html}</div>',
-                unsafe_allow_html=True)
+    st.markdown(
+        '<div class="tf-page-head">'
+        '<div class="tf-page-context">'
+        '<span class="tf-page-eyebrow">HIRELENS / TALENT INTELLIGENCE</span>'
+        '<span class="tf-system-state"><i></i> النظام جاهز</span>'
+        '</div>'
+        f'<h1 class="tf-page-title">{esc(title)}</h1>{sub_html}'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_decision_engine_panel() -> None:
+    # Restrained three-dimensional architecture panel for the overview page.
+    st.markdown(
+        '''<section class="tf-engine" aria-label="محرك قرار HireLens">
+          <div class="tf-engine-copy">
+            <span class="tf-engine-kicker">بنية القرار</span>
+            <h2>محرك توظيف قابل للمراجعة والتفسير</h2>
+            <p>تعمل المنصة عبر طبقات مستقلة لاستخراج البيانات، تطبيق شروط الوظيفة، ثم إصدار ترتيب واضح مع أسباب النتيجة.</p>
+            <div class="tf-engine-specs">
+              <div><span>المطابقة</span><strong>Rule-based</strong></div>
+              <div><span>التفسير</span><strong>Explainable</strong></div>
+              <div><span>الصلاحيات</span><strong>RBAC</strong></div>
+            </div>
+          </div>
+          <div class="tf-engine-stage">
+            <div class="tf-engine-stage-head"><span>Decision Pipeline</span><b>Operational</b></div>
+            <div class="tf-engine-stack">
+              <article class="tf-engine-layer layer-1"><small>01</small><strong>Candidate Intake</strong><span>Gmail / PDF / DOCX</span></article>
+              <article class="tf-engine-layer layer-2"><small>02</small><strong>AI Parsing</strong><span>Skills / Experience / Certificates</span></article>
+              <article class="tf-engine-layer layer-3"><small>03</small><strong>Matching Engine</strong><span>Weights / Hard Filters</span></article>
+              <article class="tf-engine-layer layer-4"><small>04</small><strong>Decision Output</strong><span>Rank / Reasons / Export</span></article>
+            </div>
+          </div>
+        </section>''',
+        unsafe_allow_html=True,
+    )
 
 
 def empty_state(icon: str, title: str, sub: str = ""):
@@ -437,7 +506,14 @@ def _timed_call(label: str, fn):
     return result
 
 
-@st.cache_data(ttl=30, show_spinner=False)
+# أعمدة العرض فقط — raw_text/extracted_json وبقية الحقول الثقيلة لا تُجلب مع القوائم.
+_EMAIL_LOG_COLS = "id, sender_email, subject, processing_status, failure_reason, received_at, created_at"
+_CANDIDATE_LIST_COLS = ("id, full_name, email, phone, specialization, city, "
+                        "years_of_experience, current_status, skills, software_skills, first_seen_at")
+_RESUME_LIST_COLS = "id, candidate_id, file_name, file_type, file_url, received_date, is_latest"
+
+
+@st.cache_data(ttl=60, show_spinner=False)
 def fetch_overview_data() -> dict:
     """بيانات صفحة النظرة العامة في 3 استعلامات (كانت 7): العدادات + إحصائيات المجالات."""
     db = _db()
@@ -459,21 +535,22 @@ def fetch_overview_data() -> dict:
     }
 
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=30, show_spinner=False)
 def fetch_recent_emails(limit: int = 10) -> list[dict]:
-    return _db().table("email_logs").select("*").order(
+    return _db().table("email_logs").select(_EMAIL_LOG_COLS).order(
         "created_at", desc=True).limit(limit).execute().data
 
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def fetch_jobs(status: str | None = None) -> list[dict]:
+    # جدول الوظائف صغير ونموذج التعديل يحتاج كل الأعمدة — select("*") مقصود هنا.
     q = _db().table("jobs").select("*")
     if status:
         q = q.eq("status", status)
     return q.order("created_at", desc=True).execute().data
 
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def fetch_job_match_counts() -> dict:
     """استعلام واحد بدل استعلامي count لكل وظيفة: {job_id: (total, strong)}."""
     rows = _db().table("candidate_job_matches").select("job_id, total_score").execute().data
@@ -487,59 +564,89 @@ def fetch_job_match_counts() -> dict:
     return {k: tuple(v) for k, v in counts.items()}
 
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def fetch_job_requirements_cached(job_id: str) -> list[dict]:
     return _db().table("job_requirements").select("*").eq("job_id", job_id).execute().data
 
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def fetch_job_matches(job_id: str) -> list[dict]:
+    """مطابقات وظيفة للعرض فقط — أعمدة خفيفة. تقرير Excel له مساره الكامل عند الطلب."""
+    return _db().table("candidate_job_matches").select(
+        "id, candidate_id, total_score, hard_filter_failed, explanation_ar, "
+        "candidates(id, full_name, job_title, specialization, city, "
+        "years_of_experience, current_status)"
+    ).eq("job_id", job_id).order("total_score", desc=True).execute().data
+
+
+def fetch_job_matches_full(job_id: str) -> list[dict]:
+    """الحمولة الكاملة (score_breakdown/match_reasons/كل حقول المرشح) — تُجلب فقط
+    عند ضغط زر تجهيز تقرير Excel، ولا تُكاش حتى لا تشغل الذاكرة بلا حاجة."""
     return _db().table("candidate_job_matches").select(
         "*, candidates(*)").eq("job_id", job_id).order("total_score", desc=True).execute().data
 
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def fetch_candidates_all() -> list[dict]:
-    return _db().table("candidates").select("*").order(
+    return _db().table("candidates").select(_CANDIDATE_LIST_COLS).order(
         "first_seen_at", desc=True).execute().data
 
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
+def fetch_latest_resumes() -> list[dict]:
+    """أحدث سيرة مرتبطة بكل مرشح لعرضها مباشرة في قائمة المرشحين."""
+    return _db().table("resumes").select(
+        "id,candidate_id,file_name,file_type,received_date,is_latest"
+    ).eq("is_latest", True).order("received_date", desc=True).execute().data
+
+
+@st.cache_data(ttl=60, show_spinner=False)
 def fetch_candidate(cid: str) -> dict | None:
     rows = _db().table("candidates").select("*").eq("id", cid).execute().data
     return rows[0] if rows else None
 
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def fetch_candidate_matches(cid: str) -> list[dict]:
-    return _db().table("candidate_job_matches").select("*, jobs(job_title)").eq(
-        "candidate_id", cid).order("total_score", desc=True).execute().data
+    return _db().table("candidate_job_matches").select(
+        "id, total_score, hard_filter_failed, explanation_ar, score_breakdown, jobs(job_title)"
+    ).eq("candidate_id", cid).order("total_score", desc=True).execute().data
 
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def fetch_candidate_resumes(cid: str) -> list[dict]:
-    return _db().table("resumes").select("*").eq("candidate_id", cid).order(
+    # بلا raw_text (حتى 100KB لكل سيرة) — يُجلب كسولًا عبر fetch_resume_raw_text عند الحاجة.
+    return _db().table("resumes").select(_RESUME_LIST_COLS).eq("candidate_id", cid).order(
         "received_date", desc=True).execute().data
 
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=300, max_entries=32, show_spinner=False)
+def fetch_resume_raw_text(resume_id: str) -> str:
+    """النص المستخرج لسيرة واحدة — فقط عند معاينة DOCX (لا يُجلب مع القوائم)."""
+    rows = _db().table("resumes").select("raw_text").eq("id", resume_id).limit(1).execute().data
+    return (rows[0].get("raw_text") or "") if rows else ""
+
+
+@st.cache_data(ttl=60, show_spinner=False)
 def fetch_candidate_history(cid: str) -> list[dict]:
-    return _db().table("candidate_status_history").select("*").eq(
+    return _db().table("candidate_status_history").select(
+        "changed_at, old_status, new_status").eq(
         "candidate_id", cid).order("changed_at", desc=True).execute().data
 
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=30, show_spinner=False)
 def fetch_email_logs(limit: int = 50) -> list[dict]:
-    return _db().table("email_logs").select("*").order(
+    return _db().table("email_logs").select(_EMAIL_LOG_COLS).order(
         "created_at", desc=True).limit(limit).execute().data
 
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=30, show_spinner=False)
 def fetch_failed_steps(email_log_ids: tuple[str, ...]) -> dict:
     """استعلام واحد لكل خطوات الرسائل الفاشلة بدل استعلام لكل رسالة: {id: [steps]}."""
     if not email_log_ids:
         return {}
-    rows = _db().table("processing_logs").select("*").in_(
+    rows = _db().table("processing_logs").select(
+        "email_log_id, step, status, error_message, created_at").in_(
         "email_log_id", list(email_log_ids)).order("created_at").execute().data
     grouped: dict[str, list] = {}
     for r in rows:
@@ -550,8 +657,8 @@ def fetch_failed_steps(email_log_ids: tuple[str, ...]) -> dict:
 DATA_FETCHERS = [
     fetch_overview_data, fetch_recent_emails, fetch_jobs, fetch_job_match_counts,
     fetch_job_requirements_cached, fetch_job_matches, fetch_candidates_all,
-    fetch_candidate, fetch_candidate_matches, fetch_candidate_resumes,
-    fetch_candidate_history, fetch_email_logs, fetch_failed_steps,
+    fetch_latest_resumes, fetch_candidate, fetch_candidate_matches, fetch_candidate_resumes,
+    fetch_resume_raw_text, fetch_candidate_history, fetch_email_logs, fetch_failed_steps,
 ]
 
 
@@ -694,7 +801,7 @@ def page_overview():
                        f"حُفظ {s['saved']} مرشح · أُنشئت/حُدّثت {s['matches']} مطابقة · "
                        f"تُجوهل {skipped} · فشل {s['failed']} — في {s['elapsed_sec']} ثانية")
         pull_col, _ = st.columns([1.4, 2.6])
-        if pull_col.button("📥 سحب السير من الإيميل الآن", use_container_width=True, key="pull_now"):
+        if pull_col.button("سحب السير من Gmail", width="stretch", key="pull_now"):
             if not guard_action(rbac.PULL_GMAIL):
                 return
             # Permission is checked before importing/acquiring the ingestion lock.
@@ -729,10 +836,13 @@ def page_overview():
     c1.markdown(stat_card("group", "إجمالي المرشحين", ov["n_candidates"], "indigo"), unsafe_allow_html=True)
     c2.markdown(stat_card("work", "وظائف مفتوحة", ov["n_jobs"], "orange"), unsafe_allow_html=True)
     c3.markdown(stat_card("person_add", "مرشحون جدد", ov["n_new"], "teal"), unsafe_allow_html=True)
-    c4.markdown(stat_card("star", f"مطابقات قوية (≥{config.STRONG_MATCH_THRESHOLD:.0f})", ov["n_strong"],
-                          accent=True, pill="AI Matching"), unsafe_allow_html=True)
+    c4.markdown(stat_card("verified", f"مطابقات قوية (≥{config.STRONG_MATCH_THRESHOLD:.0f})", ov["n_strong"],
+                          accent=True, pill="MATCHING ENGINE"), unsafe_allow_html=True)
 
-    st.write("")
+    st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
+    render_decision_engine_panel()
+
+    st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
     render_field_match_card(ov["candidates"], set(ov["open_job_ids"]), ov["matches"])
 
     st.write("")
@@ -945,7 +1055,7 @@ def _render_add_job_form(db) -> None:
 
             st.markdown('<div class="tf-gap-sm"></div>', unsafe_allow_html=True)
             submitted = st.form_submit_button(
-                "إضافة الوظيفة", type="primary", use_container_width=True)
+                "إضافة الوظيفة", type="primary", width="stretch")
             if submitted:
                 if not guard_action(rbac.CREATE_JOB):
                     return
@@ -1048,13 +1158,13 @@ def page_jobs():
                 f"<div style='padding-top:6px;line-height:2'>{badge(f'{matches} مرشح', 'slate')} "
                 f"{badge(f'{strong} ترشيح قوي', 'green')}</div>",
                 unsafe_allow_html=True)
-            if c4.button("فتح", key=f"open_{job['id']}", use_container_width=True):
+            if c4.button("فتح", key=f"open_{job['id']}", width="stretch"):
                 st.session_state["selected_job"] = job["id"]
                 st.session_state["page"] = "تفاصيل وظيفة"
                 st.rerun()
 
 
-def _render_job_excel_export(db, job: dict, matches: list[dict]) -> None:
+def _render_job_excel_export(db, job: dict) -> None:
     """Render the on-demand Excel controls only for authorized roles."""
     job_id = job["id"]
     xlsx_key = f"xlsx_{job_id}"
@@ -1064,14 +1174,17 @@ def _render_job_excel_export(db, job: dict, matches: list[dict]) -> None:
 
     st.markdown('<div class="tf-gap-md"></div>', unsafe_allow_html=True)
     prep_col, dl_col, _sp = st.columns([1, 1, 1])
-    if prep_col.button("📊 تجهيز تقرير Excel", use_container_width=True,
+    if prep_col.button("📊 تجهيز تقرير Excel", width="stretch",
                        key=f"xlsx_prep_{job_id}"):
         if not guard_action(rbac.EXPORT_EXCEL):
             return
         import excel_export
         with st.spinner("جاري تجهيز التقرير..."):
+            # الحمولة الكاملة (score_breakdown + كل حقول المرشح) تُجلب هنا فقط —
+            # قائمة العرض أصبحت بأعمدة خفيفة ولا تكفي للتقرير.
+            full_matches = fetch_job_matches_full(job["id"])
             cand_ids = [c["id"] for c in
-                        (m.get("candidates") or {} for m in matches) if c.get("id")]
+                        (m.get("candidates") or {} for m in full_matches) if c.get("id")]
             resume_names: dict[str, str] = {}
             if cand_ids:
                 try:
@@ -1081,7 +1194,7 @@ def _render_job_excel_export(db, job: dict, matches: list[dict]) -> None:
                 except Exception:
                     pass
             export_cands = []
-            for match in matches:
+            for match in full_matches:
                 candidate = dict(match.get("candidates") or {})
                 if candidate.get("id"):
                     candidate["resume_file_name"] = resume_names.get(candidate["id"])
@@ -1090,7 +1203,7 @@ def _render_job_excel_export(db, job: dict, matches: list[dict]) -> None:
                         if str(key).startswith("xlsx_") and key != xlsx_key]:
                 del st.session_state[key]
             st.session_state[xlsx_key] = excel_export.create_candidates_excel_report(
-                job, export_cands, matches)
+                job, export_cands, full_matches)
 
     if st.session_state.get(xlsx_key):
         if not guard_action(rbac.EXPORT_EXCEL):
@@ -1098,11 +1211,11 @@ def _render_job_excel_export(db, job: dict, matches: list[dict]) -> None:
             return
         import excel_export
         dl_col.download_button(
-            "⬇️ تحميل التقرير",
+            "تحميل التقرير",
             data=st.session_state[xlsx_key],
             file_name=excel_export.report_filename(job),
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            width="stretch",
             key=f"xlsx_dl_{job_id}",
         )
 
@@ -1203,8 +1316,8 @@ def page_job_details():
                 st.caption(f"الحالة: {JOB_STATUS_AR.get(job_status, job_status)}")
 
             if _can(rbac.EDIT_JOB) and st.button(
-                    "✏️ تعديل الوظيفة", key=f"edit_job_button_{job_id}",
-                    use_container_width=True, disabled=editing):
+                    "تعديل الوظيفة", key=f"edit_job_button_{job_id}",
+                    width="stretch", disabled=editing):
                 if not guard_action(rbac.EDIT_JOB):
                     return
                 previous_edit = st.session_state.get("editing_job_id")
@@ -1215,7 +1328,7 @@ def page_job_details():
 
             if (_can(rbac.CHANGE_JOB_STATUS) and job_status == "closed"
                     and not editing):
-                if st.button("↩️ إعادة فتح الوظيفة", key=f"reopen_{job_id}", use_container_width=True):
+                if st.button("إعادة فتح الوظيفة", key=f"reopen_{job_id}", width="stretch"):
                     if not guard_action(rbac.CHANGE_JOB_STATUS):
                         return
                     reopen_result = storage.update_job(job_id, {"status": "open"})
@@ -1227,7 +1340,7 @@ def page_job_details():
                     st.error("تعذر إعادة فتح الوظيفة بأمان [JOB_UPDATE_FAILED].")
             if _can(rbac.REMATCH_CANDIDATES) and job_status == "open" and not editing:
                 if st.button("🔁 مطابقة المرشحين الحاليين مع هذه الوظيفة",
-                             key=f"rematch_{job_id}", use_container_width=True,
+                             key=f"rematch_{job_id}", width="stretch",
                              help="يعيد حساب التوافق لكل المرشحين المحفوظين مع هذه الوظيفة — "
                                   "بدون أي استهلاك للذكاء الاصطناعي."):
                     if not guard_action(rbac.REMATCH_CANDIDATES):
@@ -1269,9 +1382,9 @@ def page_job_details():
                 st.markdown('<div class="tf-gap-sm"></div>', unsafe_allow_html=True)
                 save_col, cancel_col = st.columns(2, gap="large")
                 save_edit = save_col.form_submit_button(
-                    "حفظ التعديلات", type="primary", use_container_width=True)
+                    "حفظ التعديلات", type="primary", width="stretch")
                 cancel_edit = cancel_col.form_submit_button(
-                    "إلغاء", use_container_width=True)
+                    "إلغاء", width="stretch")
 
             if cancel_edit:
                 _clear_job_edit_state(job_id)
@@ -1394,7 +1507,7 @@ def page_job_details():
         return
 
     # ---- تصدير Excel عند الطلب فقط (لا يُبنى تلقائيًا مع كل rerun) ----
-    _render_job_excel_export(db, job, matches)
+    _render_job_excel_export(db, job)
 
     # الفلاتر داخل form: لا rerun إلا عند "تطبيق الفلاتر" — والفلترة محلية بلا استعلام جديد
     st.markdown('<div class="tf-gap-lg"></div>', unsafe_allow_html=True)
@@ -1412,11 +1525,11 @@ def page_job_details():
                                            default=applied.get("status", []))
             city_filter = c3.text_input("المدينة تحتوي", value=applied.get("city", ""))
             b1, b2, _b3 = st.columns([1, 1, 2])
-            if b1.form_submit_button("تطبيق الفلاتر", type="primary", use_container_width=True):
+            if b1.form_submit_button("تطبيق الفلاتر", type="primary", width="stretch"):
                 st.session_state["job_detail_filters"] = {
                     "min_score": min_score, "status": status_filter, "city": city_filter}
                 st.rerun()
-            if b2.form_submit_button("مسح الفلاتر", use_container_width=True):
+            if b2.form_submit_button("مسح الفلاتر", width="stretch"):
                 st.session_state.pop("job_detail_filters", None)
                 st.rerun()
     applied = st.session_state.get("job_detail_filters", {})
@@ -1439,12 +1552,12 @@ def page_job_details():
     # Pagination: عرض دفعات صغيرة بدل كل المرشحين دفعة واحدة
     st.markdown('<div class="tf-gap-lg"></div>', unsafe_allow_html=True)
     pg_col1, pg_col2, pg_col3 = st.columns([1, 1, 2])
-    page_size = pg_col1.selectbox("عدد النتائج بالصفحة", [25, 50, 100], index=0,
+    page_size = pg_col1.selectbox("عدد النتائج بالصفحة", [20, 50, 100], index=0,
                                   key="jd_page_size")
     n_pages = max(1, (len(filtered) + page_size - 1) // page_size)
     page_no = int(st.session_state.get("jd_page_no", 1))
     page_no = min(max(1, page_no), n_pages)
-    if pg_col2.button("◀ السابق", disabled=page_no <= 1, key="jd_prev", use_container_width=True):
+    if pg_col2.button("◀ السابق", disabled=page_no <= 1, key="jd_prev", width="stretch"):
         st.session_state["jd_page_no"] = page_no - 1
         st.rerun()
     if pg_col3.button("التالي ▶", disabled=page_no >= n_pages, key="jd_next"):
@@ -1478,7 +1591,7 @@ def page_job_details():
                 c4.write(STATUS_AR.get(c.get("current_status"), "-"))
             with st.expander("سبب الترشيح / الاستبعاد"):
                 st.text(m.get("explanation_ar") or "")
-                if st.button("📄 فتح الملف الشخصي", key=f"prof_{m['id']}"):
+                if st.button("فتح الملف الشخصي", key=f"prof_{m['id']}"):
                     st.session_state["selected_candidate"] = c["id"]
                     st.session_state["page"] = "ملف مرشح"
                     st.rerun()
@@ -1498,6 +1611,15 @@ def page_candidates():
         st.info("لا مرشحين بعد.")
         return
 
+    latest_resumes = _timed_call("fetch_latest_resumes", fetch_latest_resumes)
+    resume_by_candidate = {
+        r.get("candidate_id"): r for r in latest_resumes if r.get("candidate_id")
+    }
+    st.caption(
+        f"{len(rows)} مرشح · {len(resume_by_candidate)} سيرة مرفوعة · "
+        f"{max(0, len(rows) - len(resume_by_candidate))} سجل بدون سيرة"
+    )
+
     # الفلاتر داخل form: لا rerun أثناء الكتابة — التطبيق عند الضغط فقط، والفلترة محلية
     applied = st.session_state.get("cand_filters", {})
     spec_options = sorted({r.get("specialization") for r in rows if r.get("specialization")})
@@ -1511,7 +1633,7 @@ def page_candidates():
             spec = c2.multiselect("التخصص", spec_options, default=applied.get("spec", []))
             city = c3.text_input("المدينة", value=applied.get("city", ""),
                                  placeholder="اكتب اسم المدينة")
-            c1, c2, c3 = st.columns(3, gap="large")
+            c1, c2, c3, c4 = st.columns(4, gap="large")
             status = c1.multiselect("الحالة", list(STATUS_AR.values()),
                                     default=applied.get("status", []))
             exp_min = c2.number_input(
@@ -1522,14 +1644,24 @@ def page_candidates():
                 key="candidate_exp_min")
             skill_q = c3.text_input("مهارة تحتوي", value=applied.get("skill_q", ""),
                                     placeholder="مثال: Excel")
+            resume_filter = c4.selectbox(
+                "السيرة الذاتية", ["الكل", "مرفوعة", "غير مرفوعة"],
+                index=["الكل", "مرفوعة", "غير مرفوعة"].index(
+                    applied.get("resume_filter", "الكل")
+                    if applied.get("resume_filter", "الكل") in ["الكل", "مرفوعة", "غير مرفوعة"]
+                    else "الكل"
+                ),
+                key="candidate_resume_filter",
+            )
             b1, b2, _b3 = st.columns([1, 1, 2])
-            if b1.form_submit_button("تطبيق الفلاتر", type="primary", use_container_width=True):
+            if b1.form_submit_button("تطبيق الفلاتر", type="primary", width="stretch"):
                 st.session_state["cand_filters"] = {
                     "q": q, "spec": spec, "city": city, "status": status,
-                    "exp_min": exp_min, "skill_q": skill_q}
+                    "exp_min": exp_min, "skill_q": skill_q,
+                    "resume_filter": resume_filter}
                 st.session_state["cand_page_no"] = 1
                 st.rerun()
-            if b2.form_submit_button("مسح الفلاتر", use_container_width=True):
+            if b2.form_submit_button("مسح الفلاتر", width="stretch"):
                 st.session_state.pop("cand_filters", None)
                 st.session_state["cand_page_no"] = 1
                 st.rerun()
@@ -1540,6 +1672,7 @@ def page_candidates():
     status = applied.get("status", [])
     exp_min = applied.get("exp_min", 0)
     skill_q = applied.get("skill_q", "")
+    resume_filter = applied.get("resume_filter", "الكل")
 
     def _match(r) -> bool:
         if q and q.lower() not in f"{r.get('full_name','')} {r.get('email','')} {r.get('phone','')}".lower():
@@ -1557,18 +1690,23 @@ def page_candidates():
             skills = " ".join(str(s) for s in (r.get("skills") or []) + (r.get("software_skills") or []))
             if skill_q.lower() not in skills.lower():
                 return False
+        has_resume = r.get("id") in resume_by_candidate
+        if resume_filter == "مرفوعة" and not has_resume:
+            return False
+        if resume_filter == "غير مرفوعة" and has_resume:
+            return False
         return True
 
     filtered = [r for r in rows if _match(r)]
 
     # Pagination
     pg_col1, pg_col2, pg_col3 = st.columns([1, 1, 2])
-    page_size = pg_col1.selectbox("عدد النتائج بالصفحة", [25, 50, 100], index=0,
+    page_size = pg_col1.selectbox("عدد النتائج بالصفحة", [20, 50, 100], index=0,
                                   key="cand_page_size")
     n_pages = max(1, (len(filtered) + page_size - 1) // page_size)
     page_no = int(st.session_state.get("cand_page_no", 1))
     page_no = min(max(1, page_no), n_pages)
-    if pg_col2.button("◀ السابق", disabled=page_no <= 1, key="cand_prev", use_container_width=True):
+    if pg_col2.button("◀ السابق", disabled=page_no <= 1, key="cand_prev", width="stretch"):
         st.session_state["cand_page_no"] = page_no - 1
         st.rerun()
     if pg_col3.button("التالي ▶", disabled=page_no >= n_pages, key="cand_next"):
@@ -1581,15 +1719,162 @@ def page_candidates():
                f"من {len(filtered)} مرشح (الإجمالي {len(rows)}) — صفحة {page_no}/{n_pages}")
     _dbg_record("rows_shown(candidates)", len(page_rows))
     for r in page_rows:
-        c1, c2, c3, c4, c5 = st.columns([3, 2, 2, 1, 1])
-        c1.markdown(f"**{r['full_name']}** — {r.get('specialization')}")
-        c2.write(f"📍 {r.get('city') or '-'} | {r.get('years_of_experience') or '?'} سنة")
-        c3.write(f"{r.get('email') or ''}")
-        c4.write(STATUS_AR.get(r.get("current_status"), "-"))
-        if c5.button("فتح", key=f"cand_{r['id']}"):
+        resume = resume_by_candidate.get(r.get("id"))
+        c1, c2, c3, c4, c5, c6 = st.columns([2.5, 1.5, 2, 2.2, 1, 1.1])
+        c1.markdown(f"**{r['full_name']}** — {r.get('specialization') or '-'}")
+        c2.write(f"{r.get('city') or '-'} | {r.get('years_of_experience') or '?'} سنة")
+        c3.write(f"{r.get('email') or '-'}")
+        if resume:
+            c4.markdown(
+                f"**سيرة مرفوعة**  \n{esc(resume.get('file_name') or '-')}",
+                unsafe_allow_html=False,
+            )
+        else:
+            c4.caption("لا توجد سيرة مرفوعة")
+        c5.write(STATUS_AR.get(r.get("current_status"), "-"))
+        button_label = "فتح السيرة" if resume else "فتح الملف"
+        if c6.button(button_label, key=f"cand_{r['id']}"):
             st.session_state["selected_candidate"] = r["id"]
             st.session_state["page"] = "ملف مرشح"
             st.rerun()
+
+
+def _render_resume_viewer(cid: str) -> None:
+    """محتوى تبويب «السير المرفوعة» — يُستدعى فقط عندما يكون التبويب مفتوحًا."""
+    resumes = _timed_call("fetch_candidate_resumes", lambda: fetch_candidate_resumes(cid))
+    if not resumes:
+        empty_state("description", "لا سير مرفوعة لهذا المرشح")
+        return
+    # أكثر من سيرة → اختيار (الأحدث أولًا)
+    if len(resumes) > 1:
+        def _lbl(i):
+            r = resumes[i]
+            tag = " (الأحدث)" if r.get("is_latest") else ""
+            return f"{r['file_name']}{tag} — {str(r.get('received_date',''))[:10]}"
+        idx = st.selectbox("اختر السيرة", range(len(resumes)), format_func=_lbl,
+                           key=f"resume_sel_{cid}")
+    else:
+        idx = 0
+    res = resumes[idx]
+    ftype = (res.get("file_type") or "").lower()
+    preview_key = f"preview_{res['id']}"
+    download_key = f"dl_{res['id']}"
+    if not _can(rbac.DOWNLOAD_CV):
+        st.session_state.pop(download_key, None)
+
+    # بطاقة معلومات السيرة + الأزرار — لا تنزيل ولا رابط موقّع قبل الطلب
+    with st.container(border=True, key=f"tfcard_resume_{res['id']}"):
+        cc1, cc2, cc3 = st.columns([2.6, 1.2, 1.2], gap="medium")
+        download_note = (
+            "<br>🔒 رابط التحميل صالح لمدة 15 دقيقة فقط"
+            if _can(rbac.DOWNLOAD_CV) else ""
+        )
+        cc1.markdown(
+            f"<div style='font-weight:700;font-size:15px;overflow-wrap:break-word'>{esc(res['file_name'])}</div>"
+            f"<div class='tf-td-muted' style='font-size:12.5px;margin-top:6px;line-height:1.8'>"
+            f"تاريخ الرفع: {esc(str(res.get('received_date',''))[:10])}"
+            f"{download_note}</div>",
+            unsafe_allow_html=True)
+        # زر تحديث المعاينة — يمسح كاش الملفات ويعيد التنزيل عند العرض التالي
+        if (_can(rbac.PREVIEW_CV)
+                and cc2.button("تحديث المعاينة", key=f"refresh_{res['id']}",
+                               width="stretch")):
+            if not guard_action(rbac.PREVIEW_CV):
+                return
+            _fetch_resume_bytes.clear()
+            _pdf_page_pngs.clear()
+            st.rerun()
+        # الرابط الموقّع يُولَّد عند الطلب فقط (لا يُكاش ولا يُعرض كنص)
+        if _can(rbac.DOWNLOAD_CV):
+            if not st.session_state.get(download_key):
+                if cc3.button("إنشاء رابط التحميل", key=f"mklink_{res['id']}",
+                              width="stretch"):
+                    if not guard_action(rbac.DOWNLOAD_CV):
+                        return
+                    st.session_state[download_key] = True
+                    st.rerun()
+            else:
+                if not guard_action(rbac.DOWNLOAD_CV):
+                    st.session_state.pop(download_key, None)
+                    return
+                try:
+                    url = storage.signed_url(res["file_url"])
+                except Exception:
+                    url = ""
+                if url:
+                    cc3.link_button("تحميل السيرة", url, width="stretch")
+                else:
+                    cc3.button("تحميل السيرة", disabled=True,
+                               width="stretch")
+
+    # المعاينة كسولة: لا تنزيل بايتات ولا تحويل صور قبل ضغط زر العرض
+    st.markdown('<div class="tf-gap-sm"></div>', unsafe_allow_html=True)
+    if ftype == "pdf":
+        if not st.session_state.get(preview_key):
+            if (_can(rbac.PREVIEW_CV)
+                    and st.button("عرض السيرة الذاتية", key=f"show_{res['id']}",
+                                  type="primary")):
+                if not guard_action(rbac.PREVIEW_CV):
+                    return
+                st.session_state[preview_key] = True
+                st.rerun()
+            if _can(rbac.PREVIEW_CV):
+                st.caption("المعاينة لا تُحمَّل تلقائيًا لتسريع فتح الصفحة — اضغط الزر لعرضها.")
+        else:
+            if not guard_action(rbac.PREVIEW_CV):
+                st.session_state.pop(preview_key, None)
+                return
+            # أول 3 صفحات افتراضيًا؛ زر لعرض بقية الصفحات (حتى 10)
+            max_pages = MAX_PREVIEW_PAGES if st.session_state.get(
+                f"allpages_{res['id']}") else 3
+            try:
+                render_pdf_pages(res["file_url"], max_pages=max_pages)
+                if max_pages == 3:
+                    _pages, total = _pdf_page_pngs(res["file_url"], 3)
+                    if total > 3 and st.button(
+                            f"عرض بقية الصفحات (حتى {MAX_PREVIEW_PAGES})",
+                            key=f"more_{res['id']}"):
+                        if not guard_action(rbac.PREVIEW_CV):
+                            return
+                        st.session_state[f"allpages_{res['id']}"] = True
+                        st.rerun()
+            except Exception:
+                # إرسال PDF كامل كـbase64 يعادل تنزيله؛ لا يُسمح به لمن
+                # يملك المعاينة فقط دون صلاحية download_cv.
+                if not _can(rbac.DOWNLOAD_CV):
+                    st.warning("تعذّر عرض صفحات السيرة. جرّب «تحديث المعاينة».")
+                    return
+                if not guard_action(rbac.DOWNLOAD_CV):
+                    return
+                try:
+                    pdf_bytes = _fetch_resume_bytes(res["file_url"])
+                    size_mb = len(pdf_bytes) / (1024 * 1024)
+                    if size_mb > MAX_INLINE_PDF_MB:
+                        st.info(f"حجم السيرة كبير ({size_mb:.1f}MB) — استخدم "
+                                "«إنشاء رابط التحميل» لفتحها.")
+                    else:
+                        render_pdf_inline(pdf_bytes, height=850)
+                except Exception as e:
+                    retry_message = "تعذّر تحميل السيرة للمعاينة — اضغط «تحديث المعاينة»"
+                    retry_message += " أو استخدم «إنشاء رابط التحميل»"
+                    st.warning(retry_message + ".")
+                    st.caption(f"({type(e).__name__})")
+    elif ftype in ("doc", "docx") and _can(rbac.PREVIEW_CV):
+        if not guard_action(rbac.PREVIEW_CV):
+            return
+        st.info("المعاينة المباشرة متاحة حاليًا لملفات PDF فقط.")
+        # النص المستخرج يُجلب كسولًا لهذه السيرة فقط (لا يأتي مع قائمة السير)
+        raw_text = _timed_call(
+            "fetch_resume_raw_text",
+            lambda: fetch_resume_raw_text(res["id"]))
+        if raw_text:
+            st.text_area("النص المستخرج من السيرة", raw_text,
+                         height=500, key=f"rawtxt_{res['id']}")
+    else:
+        message = "صيغة غير مدعومة للمعاينة."
+        if _can(rbac.DOWNLOAD_CV):
+            message += " استخدم «إنشاء رابط التحميل»."
+        st.warning(message)
 
 
 def page_candidate_profile():
@@ -1635,162 +1920,41 @@ def page_candidate_profile():
             if float(conf) < 0.6:
                 st.warning("⚠️ ثقة منخفضة — راجع البيانات مقابل الملف الأصلي")
 
-    t1, t2, t3, t4 = st.tabs(["المهارات والتعليم", "التوافق مع الوظائف", "السير المرفوعة", "سجل الحالة"])
-    with t1:
-        c1, c2 = st.columns(2)
-        c1.write("**المهارات:** " + ("، ".join(c.get("skills") or []) or "-"))
-        c1.write("**البرامج:** " + ("، ".join(c.get("software_skills") or []) or "-"))
-        c1.write("**الشهادات:** " + ("، ".join(c.get("certifications") or []) or "-"))
-        c2.write("**نقاط القوة:** " + ("، ".join(c.get("strengths") or []) or "-"))
-        c2.write("**النواقص:** " + ("، ".join(c.get("weaknesses") or []) or "-"))
-        c2.write("**معلومات ناقصة:** " + ("، ".join(c.get("missing_information") or []) or "-"))
-        for e in c.get("education") or []:
-            st.write(f"🎓 {e.get('degree','')} {e.get('major','')} — {e.get('institution','')} ({e.get('year') or ''})")
-        for comp in c.get("previous_companies") or []:
-            st.write(f"🏢 {comp.get('title','')} @ {comp.get('company','')} ({comp.get('from') or ''} - {comp.get('to') or ''})")
-    with t2:
-        matches = _timed_call("fetch_candidate_matches", lambda: fetch_candidate_matches(cid))
-        for m in matches:
-            icon = tier_icon(m["total_score"], m["hard_filter_failed"])
-            st.write(f"{icon} **{(m.get('jobs') or {}).get('job_title')}** — {m['total_score']:.0f}/100")
-            with st.expander("التفاصيل"):
-                st.text(m.get("explanation_ar") or "")
-                st.json(m.get("score_breakdown") or {})
-    with t3:
-        resumes = _timed_call("fetch_candidate_resumes", lambda: fetch_candidate_resumes(cid))
-        if not resumes:
-            empty_state("description", "لا سير مرفوعة لهذا المرشح")
-        else:
-            # أكثر من سيرة → اختيار (الأحدث أولًا)
-            if len(resumes) > 1:
-                def _lbl(i):
-                    r = resumes[i]
-                    tag = " (الأحدث)" if r.get("is_latest") else ""
-                    return f"{r['file_name']}{tag} — {str(r.get('received_date',''))[:10]}"
-                idx = st.selectbox("اختر السيرة", range(len(resumes)), format_func=_lbl,
-                                   key=f"resume_sel_{cid}")
-            else:
-                idx = 0
-            res = resumes[idx]
-            ftype = (res.get("file_type") or "").lower()
-            preview_key = f"preview_{res['id']}"
-            download_key = f"dl_{res['id']}"
-            if not _can(rbac.DOWNLOAD_CV):
-                st.session_state.pop(download_key, None)
-
-            # بطاقة معلومات السيرة + الأزرار — لا تنزيل ولا رابط موقّع قبل الطلب
-            with st.container(border=True, key=f"tfcard_resume_{res['id']}"):
-                cc1, cc2, cc3 = st.columns([2.6, 1.2, 1.2], gap="medium")
-                download_note = (
-                    "<br>🔒 رابط التحميل صالح لمدة 15 دقيقة فقط"
-                    if _can(rbac.DOWNLOAD_CV) else ""
-                )
-                cc1.markdown(
-                    f"<div style='font-weight:700;font-size:15px;overflow-wrap:break-word'>📄 {esc(res['file_name'])}</div>"
-                    f"<div class='tf-td-muted' style='font-size:12.5px;margin-top:6px;line-height:1.8'>"
-                    f"تاريخ الرفع: {esc(str(res.get('received_date',''))[:10])}"
-                    f"{download_note}</div>",
-                    unsafe_allow_html=True)
-                # زر تحديث المعاينة — يمسح كاش الملفات ويعيد التنزيل عند العرض التالي
-                if (_can(rbac.PREVIEW_CV)
-                        and cc2.button("🔄 تحديث المعاينة", key=f"refresh_{res['id']}",
-                                       use_container_width=True)):
-                    if not guard_action(rbac.PREVIEW_CV):
-                        return
-                    _fetch_resume_bytes.clear()
-                    _pdf_page_pngs.clear()
-                    st.rerun()
-                # الرابط الموقّع يُولَّد عند الطلب فقط (لا يُكاش ولا يُعرض كنص)
-                if _can(rbac.DOWNLOAD_CV):
-                    if not st.session_state.get(download_key):
-                        if cc3.button("⬇️ إنشاء رابط التحميل", key=f"mklink_{res['id']}",
-                                      use_container_width=True):
-                            if not guard_action(rbac.DOWNLOAD_CV):
-                                return
-                            st.session_state[download_key] = True
-                            st.rerun()
-                    else:
-                        if not guard_action(rbac.DOWNLOAD_CV):
-                            st.session_state.pop(download_key, None)
-                            return
-                        try:
-                            url = storage.signed_url(res["file_url"])
-                        except Exception:
-                            url = ""
-                        if url:
-                            cc3.link_button("⬇️ تحميل السيرة", url, use_container_width=True)
-                        else:
-                            cc3.button("⬇️ تحميل السيرة", disabled=True,
-                                       use_container_width=True)
-
-            # المعاينة كسولة: لا تنزيل بايتات ولا تحويل صور قبل ضغط زر العرض
-            st.markdown('<div class="tf-gap-sm"></div>', unsafe_allow_html=True)
-            if ftype == "pdf":
-                if not st.session_state.get(preview_key):
-                    if (_can(rbac.PREVIEW_CV)
-                            and st.button("📄 عرض السيرة الذاتية", key=f"show_{res['id']}",
-                                          type="primary")):
-                        if not guard_action(rbac.PREVIEW_CV):
-                            return
-                        st.session_state[preview_key] = True
-                        st.rerun()
-                    if _can(rbac.PREVIEW_CV):
-                        st.caption("المعاينة لا تُحمَّل تلقائيًا لتسريع فتح الصفحة — اضغط الزر لعرضها.")
-                else:
-                    if not guard_action(rbac.PREVIEW_CV):
-                        st.session_state.pop(preview_key, None)
-                        return
-                    # أول 3 صفحات افتراضيًا؛ زر لعرض بقية الصفحات (حتى 10)
-                    max_pages = MAX_PREVIEW_PAGES if st.session_state.get(
-                        f"allpages_{res['id']}") else 3
-                    try:
-                        render_pdf_pages(res["file_url"], max_pages=max_pages)
-                        if max_pages == 3:
-                            _pages, total = _pdf_page_pngs(res["file_url"], 3)
-                            if total > 3 and st.button(
-                                    f"عرض بقية الصفحات (حتى {MAX_PREVIEW_PAGES})",
-                                    key=f"more_{res['id']}"):
-                                if not guard_action(rbac.PREVIEW_CV):
-                                    return
-                                st.session_state[f"allpages_{res['id']}"] = True
-                                st.rerun()
-                    except Exception:
-                        # إرسال PDF كامل كـbase64 يعادل تنزيله؛ لا يُسمح به لمن
-                        # يملك المعاينة فقط دون صلاحية download_cv.
-                        if not _can(rbac.DOWNLOAD_CV):
-                            st.warning("تعذّر عرض صفحات السيرة. جرّب «🔄 تحديث المعاينة».")
-                            return
-                        if not guard_action(rbac.DOWNLOAD_CV):
-                            return
-                        try:
-                            pdf_bytes = _fetch_resume_bytes(res["file_url"])
-                            size_mb = len(pdf_bytes) / (1024 * 1024)
-                            if size_mb > MAX_INLINE_PDF_MB:
-                                st.info(f"حجم السيرة كبير ({size_mb:.1f}MB) — استخدم "
-                                        "«⬇️ إنشاء رابط التحميل» لفتحها.")
-                            else:
-                                render_pdf_inline(pdf_bytes, height=850)
-                        except Exception as e:
-                            retry_message = "تعذّر تحميل السيرة للمعاينة — اضغط «🔄 تحديث المعاينة»"
-                            retry_message += " أو استخدم «⬇️ إنشاء رابط التحميل»"
-                            st.warning(retry_message + ".")
-                            st.caption(f"({type(e).__name__})")
-            elif ftype in ("doc", "docx") and _can(rbac.PREVIEW_CV):
-                if not guard_action(rbac.PREVIEW_CV):
-                    return
-                st.info("المعاينة المباشرة متاحة حاليًا لملفات PDF فقط.")
-                if res.get("raw_text"):
-                    st.text_area("النص المستخرج من السيرة", res["raw_text"],
-                                 height=500, key=f"rawtxt_{res['id']}")
-            else:
-                message = "صيغة غير مدعومة للمعاينة."
-                if _can(rbac.DOWNLOAD_CV):
-                    message += " استخدم «⬇️ إنشاء رابط التحميل»."
-                st.warning(message)
-    with t4:
-        hist = _timed_call("fetch_candidate_history", lambda: fetch_candidate_history(cid))
-        for h in hist:
-            st.write(f"🕐 {str(h['changed_at'])[:16]}: {STATUS_AR.get(h.get('old_status'),'—')} ← {STATUS_AR.get(h['new_status'])}")
+    # تبويبات ديناميكية (on_change="rerun"): محتوى التبويب لا يُبنى ولا تُنفذ
+    # استعلاماته إلا وهو المفتوح — تُفتح «السير المرفوعة» أولًا ليظهر الملف مباشرة.
+    t3, t2, t1, t4 = st.tabs(
+        ["السير المرفوعة", "التوافق مع الوظائف", "المهارات والتعليم", "سجل الحالة"],
+        on_change="rerun")
+    if t1.open:
+        with t1:
+            c1, c2 = st.columns(2)
+            c1.write("**المهارات:** " + ("، ".join(c.get("skills") or []) or "-"))
+            c1.write("**البرامج:** " + ("، ".join(c.get("software_skills") or []) or "-"))
+            c1.write("**الشهادات:** " + ("، ".join(c.get("certifications") or []) or "-"))
+            c2.write("**نقاط القوة:** " + ("، ".join(c.get("strengths") or []) or "-"))
+            c2.write("**النواقص:** " + ("، ".join(c.get("weaknesses") or []) or "-"))
+            c2.write("**معلومات ناقصة:** " + ("، ".join(c.get("missing_information") or []) or "-"))
+            for e in c.get("education") or []:
+                st.write(f"🎓 {e.get('degree','')} {e.get('major','')} — {e.get('institution','')} ({e.get('year') or ''})")
+            for comp in c.get("previous_companies") or []:
+                st.write(f"🏢 {comp.get('title','')} @ {comp.get('company','')} ({comp.get('from') or ''} - {comp.get('to') or ''})")
+    if t2.open:
+        with t2:
+            matches = _timed_call("fetch_candidate_matches", lambda: fetch_candidate_matches(cid))
+            for m in matches:
+                icon = tier_icon(m["total_score"], m["hard_filter_failed"])
+                st.write(f"{icon} **{(m.get('jobs') or {}).get('job_title')}** — {m['total_score']:.0f}/100")
+                with st.expander("التفاصيل"):
+                    st.text(m.get("explanation_ar") or "")
+                    st.json(m.get("score_breakdown") or {})
+    if t3.open:
+        with t3:
+            _render_resume_viewer(cid)
+    if t4.open:
+        with t4:
+            hist = _timed_call("fetch_candidate_history", lambda: fetch_candidate_history(cid))
+            for h in hist:
+                st.write(f"🕐 {str(h['changed_at'])[:16]}: {STATUS_AR.get(h.get('old_status'),'—')} ← {STATUS_AR.get(h['new_status'])}")
 
 
 def page_manual_upload():
@@ -1804,7 +1968,7 @@ def page_manual_upload():
         empty_state("upload_file", "لم يتم اختيار ملف بعد", "الصيغ المدعومة: PDF · DOCX")
         return
 
-    st.markdown(f"<div class='tf-td-muted' style='margin:4px 0 10px'>📄 {esc(uploaded.name)} — "
+    st.markdown(f"<div class='tf-td-muted' style='margin:4px 0 10px'>{esc(uploaded.name)} — "
                 f"{uploaded.size // 1024} KB</div>", unsafe_allow_html=True)
 
     if st.button("معالجة السيرة", type="primary"):
@@ -1872,7 +2036,7 @@ def page_manual_upload():
             else:
                 st.markdown("<div class='tf-td-muted'>لا توجد وظائف مفتوحة للمطابقة حاليًا.</div>",
                             unsafe_allow_html=True)
-        if st.button("📄 فتح ملف المرشح", key="mu_open_profile"):
+        if st.button("فتح ملف المرشح", key="mu_open_profile"):
             st.session_state["selected_candidate"] = res["candidate_id"]
             st.session_state["page"] = "ملف مرشح"
             st.rerun()
@@ -1888,6 +2052,7 @@ def page_logs():
     if not rows:
         st.info("لا سجلات بعد.")
         return
+    import pandas as pd
     df = pd.DataFrame(rows)
     status_f = st.multiselect("الحالة", df["processing_status"].unique().tolist())
     if status_f:
@@ -1898,7 +2063,7 @@ def page_logs():
     show["failure_reason"] = show["failure_reason"].apply(
         lambda s: safe_log.processing_error_code(s) or "")
     show.columns = ["المرسل", "الموضوع", "الحالة", "سبب الفشل", "الاستلام"]
-    st.dataframe(show, use_container_width=True, hide_index=True)
+    st.dataframe(show, width="stretch", hide_index=True)
     _dbg_record("rows_shown(logs)", len(show))
 
     failed = [r for r in rows if r["processing_status"] == "failed"][:10]
@@ -1936,8 +2101,15 @@ if _page_was_denied or not _requested_page:
     st.session_state["page"] = _allowed_page_names[0]
 
 with st.sidebar:
-    st.markdown('<div class="tf-brand"><p class="tf-brand-title">HireLens</p>'
-                '<p class="tf-brand-sub">فرز السير الذاتية بذكاء</p></div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="tf-brand">'
+        '<div class="tf-brand-row"><span class="tf-brand-mark">HL</span>'
+        '<div><p class="tf-brand-title">HireLens</p>'
+        '<p class="tf-brand-sub">Talent Intelligence Platform</p></div></div>'
+        '<div class="tf-brand-status"><i></i> بيئة تشغيل خاصة</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
     current_user = auth_client.get_current_user(st.session_state) or {}
     user_label = current_user.get("full_name") or current_user.get("email")
     if user_label:
@@ -1953,14 +2125,14 @@ with st.sidebar:
                     label_visibility="collapsed")
     st.session_state["page"] = page
     if _can(rbac.REFRESH_DATA):
-        if st.button("🔄 تحديث البيانات", use_container_width=True,
+        if st.button("تحديث البيانات", width="stretch",
                      help="يمسح الكاش المؤقت ويعيد جلب أحدث البيانات من قاعدة البيانات"):
             if guard_action(rbac.REFRESH_DATA):
                 invalidate_data_caches()
                 st.rerun()
-    st.markdown('<div class="tf-sidebar-note">الترشيح آلي ومبدئي، والقرار النهائي دائمًا لمسؤول التوظيف.</div>',
+    st.markdown('<div class="tf-sidebar-note">النظام يقدّم ترتيبًا وتفسيرًا للنتائج، بينما يبقى قرار التوظيف النهائي لدى الفريق المختص.</div>',
                 unsafe_allow_html=True)
-    if st.button("تسجيل الخروج", use_container_width=True):
+    if st.button("تسجيل الخروج", width="stretch"):
         _clear_user_scoped_state()
         auth_client.sign_out(st.session_state)
         st.rerun()

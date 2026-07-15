@@ -90,7 +90,7 @@ def _login_form() -> None:
             p = st.text_input(
                 "كلمة المرور", type="password", placeholder="••••••••",
                 key="auth_login_password")
-            submitted = st.form_submit_button("تسجيل الدخول", use_container_width=True, type="primary")
+            submitted = st.form_submit_button("تسجيل الدخول", width="stretch", type="primary")
         if submitted:
             result = auth_client.sign_in(u, p, st.session_state)
             if result.get("ok"):
@@ -102,7 +102,7 @@ def _login_form() -> None:
                          else auth_client.AUTH_CONFIG_MESSAGE)
             else:
                 st.error(auth_client.LOGIN_FAILURE_MESSAGE)
-        if st.button("رجوع للموقع", use_container_width=True, key="back_to_site"):
+        if st.button("رجوع للموقع", width="stretch", key="back_to_site"):
             st.session_state["show_login"] = False
             st.rerun()
     st.markdown('</div>', unsafe_allow_html=True)
@@ -140,10 +140,10 @@ def render_public_site() -> None:
     _, cmid, _ = st.columns([1, 1.2, 1])
     with cmid:
         b1, b2 = st.columns(2)
-        if b1.button("تسجيل الدخول", use_container_width=True, type="primary", key="cta_login"):
+        if b1.button("تسجيل الدخول", width="stretch", type="primary", key="cta_login"):
             st.session_state["show_login"] = True
             st.rerun()
-        b2.link_button("احجز ديمو", "mailto:contact@hirelens.sa", use_container_width=True)
+        b2.link_button("احجز ديمو", "mailto:contact@hirelens.sa", width="stretch")
 
     # المشكلة والحل
     st.markdown(
