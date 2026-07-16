@@ -2,20 +2,23 @@
 
 The user-scoped client always uses the public publishable/anon key. It is
 created per operation and is never cached or shared between Streamlit sessions.
-The service-role client remains isolated in ``storage.py``.
+The service-role client remains isolated in ``service_storage.py``.
 """
 from __future__ import annotations
 
 import hmac
+import re
 import time
 from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
 from supabase import ClientOptions, create_client
 
 import config
 import rbac
+import runtime_security
 
 
 LOGIN_FAILURE_MESSAGE = "تعذر تسجيل الدخول. تحقق من البريد الإلكتروني وكلمة المرور."
@@ -29,7 +32,9 @@ VALID_PROFILE_ROLES = frozenset(rbac.VALID_ROLES)
 REFRESH_SKEW_SECONDS = 60
 PROFILE_RECHECK_SECONDS = 300
 LOGIN_COOLDOWN_SECONDS = 1.0
-AUTH_SESSION_VERSION = 2
+AUTH_SESSION_VERSION = 3
+VALID_AAL_LEVELS = frozenset({"aal1", "aal2"})
+MFA_CODE_PATTERN = re.compile(r"^[0-9]{6}$")
 
 # Explicitly scoped keys: sign_out never calls session_state.clear().
 AUTH_SESSION_KEYS = frozenset({
@@ -48,6 +53,19 @@ AUTH_SESSION_KEYS = frozenset({
     "auth_profile_checked_at",
     "auth_last_refresh_at",
     "auth_last_attempt_at",
+    "auth_aal",
+    "mfa_required",
+    "mfa_verified",
+    "mfa_status",
+    "pending_factor_id",
+    "pending_challenge_id",
+    "pending_totp_qr",
+    "active_organization_id",
+    "active_organization_name",
+    "organization_role",
+    "available_organizations",
+    "tenant_context_status",
+    "tenant_context_user_id",
 })
 
 
@@ -62,10 +80,12 @@ class AuthSettings:
 
 
 def current_settings() -> AuthSettings:
+    publishable_key = str(config.SUPABASE_PUBLISHABLE_KEY or "").strip()
+    anon_key = str(config.SUPABASE_ANON_KEY or "").strip()
     return AuthSettings(
         provider=(config.AUTH_PROVIDER or "supabase").strip().lower(),
         supabase_url=config.SUPABASE_URL,
-        public_key=config.SUPABASE_PUBLISHABLE_KEY or config.SUPABASE_ANON_KEY,
+        public_key=publishable_key or anon_key,
         legacy_username=config.DASHBOARD_USERNAME,
         legacy_password=config.DASHBOARD_PASSWORD,
         app_env=(getattr(config, "APP_ENV", "development") or "development").strip().lower(),
@@ -97,6 +117,13 @@ def auth_config_status(settings: AuthSettings | None = None) -> dict:
         return {"ok": True, "status": "configured", "provider": "legacy"}
     if not (_configured(settings.supabase_url) and _configured(settings.public_key)):
         return {"ok": False, "status": "config_error", "error_code": "SUPABASE_AUTH_CONFIG_MISSING"}
+    key_class = runtime_security.classify_supabase_client_key(settings.public_key)
+    if key_class == runtime_security.PRIVILEGED_KEY:
+        return {"ok": False, "status": "config_error",
+                "error_code": "SUPABASE_PUBLIC_KEY_PRIVILEGED"}
+    if settings.app_env == "production" and key_class != runtime_security.PUBLIC_KEY:
+        return {"ok": False, "status": "config_error",
+                "error_code": "SUPABASE_PUBLIC_KEY_UNRECOGNIZED"}
     return {"ok": True, "status": "configured", "provider": "supabase"}
 
 
@@ -230,6 +257,375 @@ def _bind_client_session(state: MutableMapping[str, Any], client: Any,
         return False
     state.update(rebound_values)
     return True
+
+
+def _clear_pending_mfa(state: MutableMapping[str, Any]) -> None:
+    for key in ("pending_factor_id", "pending_challenge_id", "pending_totp_qr"):
+        state.pop(key, None)
+
+
+def _normalize_aal(value: Any) -> str | None:
+    normalized = str(value or "").strip().lower()
+    return normalized if normalized in VALID_AAL_LEVELS else None
+
+
+def _set_mfa_error(state: MutableMapping[str, Any]) -> dict:
+    state.update({
+        "auth_aal": None,
+        "mfa_required": True,
+        "mfa_verified": False,
+        "mfa_status": "mfa_error",
+    })
+    return {"ok": False, "status": "mfa_error", "error_code": "MFA_STATE_UNAVAILABLE"}
+
+
+def _apply_aal_response(state: MutableMapping[str, Any], response: Any,
+                        *, app_env: str) -> dict:
+    current = _normalize_aal(_read(response, "current_level"))
+    next_level = _normalize_aal(_read(response, "next_level"))
+    if current is None or next_level is None:
+        return _set_mfa_error(state)
+    if current == "aal2":
+        state.update({
+            "auth_aal": "aal2",
+            "mfa_required": False,
+            "mfa_verified": True,
+            "mfa_status": "verified",
+        })
+        # Do not clear a pending *second* factor during a Streamlit rerun. It is
+        # cleared only after that factor verifies, explicit cancellation, or logout.
+        return {"ok": True, "status": "verified", "current_level": "aal2"}
+    if current != "aal1":
+        return _set_mfa_error(state)
+
+    required = next_level == "aal2" or app_env == "production"
+    status = ("challenge_required" if next_level == "aal2"
+              else "enrollment_required" if required else "optional")
+    state.update({
+        "auth_aal": "aal1",
+        "mfa_required": required,
+        "mfa_verified": False,
+        "mfa_status": status,
+    })
+    return {
+        "ok": True,
+        "status": status,
+        "current_level": "aal1",
+        "next_level": next_level,
+    }
+
+
+def _refresh_mfa_state_with_client(state: MutableMapping[str, Any], client: Any,
+                                   *, app_env: str) -> dict:
+    mfa_api = getattr(getattr(client, "auth", None), "mfa", None)
+    if mfa_api is None and app_env != "production":
+        state.update({
+            "auth_aal": "aal1",
+            "mfa_required": False,
+            "mfa_verified": False,
+            "mfa_status": "optional",
+        })
+        return {"ok": True, "status": "optional", "current_level": "aal1"}
+    try:
+        response = mfa_api.get_authenticator_assurance_level()
+    except Exception:
+        return _set_mfa_error(state)
+    return _apply_aal_response(state, response, app_env=app_env)
+
+
+def _new_bound_client(state: MutableMapping[str, Any], *,
+                      settings: AuthSettings,
+                      client_factory: Callable[[str, str], Any] | None,
+                      now: float) -> Any | None:
+    try:
+        factory = client_factory or _default_client_factory
+        client = factory(settings.supabase_url, settings.public_key)
+    except Exception:
+        return None
+    return client if _bind_client_session(state, client, now) else None
+
+
+def _factor_rows(response: Any) -> list[Any]:
+    # ``all`` includes unverified enrollments; ``totp`` contains verified TOTP
+    # factors only in supabase-py. The fallback keeps older test/client shapes.
+    rows = _read(response, "all", None)
+    if rows is None:
+        rows = _read(response, "totp", [])
+    rows = rows or []
+    return list(rows) if isinstance(rows, (list, tuple)) else []
+
+
+def _safe_factor(factor: Any) -> dict | None:
+    factor_id = str(_read(factor, "id") or "").strip()
+    status = str(_read(factor, "status") or "").strip().lower()
+    factor_type = str(_read(factor, "factor_type") or "totp").strip().lower()
+    if (not factor_id or factor_type != "totp"
+            or status not in {"verified", "unverified"}):
+        return None
+    return {
+        "id": factor_id,
+        "status": status,
+        "factor_type": "totp",
+        "friendly_name": str(_read(factor, "friendly_name") or "").strip() or None,
+        "created_at": str(_read(factor, "created_at") or "").strip() or None,
+        "updated_at": str(_read(factor, "updated_at") or "").strip() or None,
+    }
+
+
+def _list_factors_with_client(client: Any) -> list[dict]:
+    response = client.auth.mfa.list_factors()
+    factors = [_safe_factor(item) for item in _factor_rows(response)]
+    return [item for item in factors if item is not None]
+
+
+def get_authenticator_assurance_level(
+        state: MutableMapping[str, Any], *,
+        settings: AuthSettings | None = None,
+        client_factory: Callable[[str, str], Any] | None = None,
+        now: float | None = None) -> dict:
+    """Refresh AAL from Supabase without returning tokens or backend errors."""
+    settings = settings or current_settings()
+    if settings.provider != "supabase" or not auth_config_status(settings)["ok"]:
+        return _set_mfa_error(state)
+    now_value = float(now if now is not None else time.time())
+    client = _new_bound_client(
+        state, settings=settings, client_factory=client_factory, now=now_value)
+    if client is None:
+        return _set_mfa_error(state)
+    return _refresh_mfa_state_with_client(
+        state, client, app_env=settings.app_env)
+
+
+def list_mfa_factors(state: MutableMapping[str, Any], *,
+                     settings: AuthSettings | None = None,
+                     client_factory: Callable[[str, str], Any] | None = None,
+                     now: float | None = None) -> dict:
+    settings = settings or current_settings()
+    now_value = float(now if now is not None else time.time())
+    client = _new_bound_client(
+        state, settings=settings, client_factory=client_factory, now=now_value)
+    if client is None:
+        return {"ok": False, "status": "session_expired", "error_code": "AUTH_SESSION_INVALID"}
+    try:
+        return {"ok": True, "status": "loaded", "factors": _list_factors_with_client(client)}
+    except Exception:
+        return {"ok": False, "status": "mfa_error", "error_code": "MFA_FACTORS_LOAD_FAILED"}
+
+
+def enroll_totp(state: MutableMapping[str, Any], *, friendly_name: str = "HireLens",
+                settings: AuthSettings | None = None,
+                client_factory: Callable[[str, str], Any] | None = None,
+                now: float | None = None) -> dict:
+    settings = settings or current_settings()
+    now_value = float(now if now is not None else time.time())
+    client = _new_bound_client(
+        state, settings=settings, client_factory=client_factory, now=now_value)
+    if client is None:
+        return {"ok": False, "status": "session_expired", "error_code": "AUTH_SESSION_INVALID"}
+    label = str(friendly_name or "HireLens").strip()[:64] or "HireLens"
+    try:
+        response = client.auth.mfa.enroll({
+            "factor_type": "totp",
+            "friendly_name": label,
+        })
+        factor_id = str(_read(response, "id") or "").strip()
+        totp = _read(response, "totp")
+        qr_code = str(_read(totp, "qr_code") or "").strip()
+        if not factor_id or not qr_code:
+            raise RuntimeError("MFA_ENROLL_RESPONSE_INVALID")
+        if qr_code.lstrip().startswith("<svg"):
+            qr_code = "data:image/svg+xml;utf8," + quote(qr_code)
+        _clear_pending_mfa(state)
+        state.update({
+            "pending_factor_id": factor_id,
+            "pending_totp_qr": qr_code,
+            "mfa_required": True,
+            "mfa_verified": False,
+            "mfa_status": "enrollment_pending",
+        })
+        # The raw TOTP secret and URI are deliberately ignored.
+        return {"ok": True, "status": "enrollment_pending",
+                "factor_id": factor_id, "qr_code": qr_code}
+    except Exception:
+        _clear_pending_mfa(state)
+        return {"ok": False, "status": "mfa_error", "error_code": "MFA_ENROLL_FAILED"}
+
+
+def challenge_totp(state: MutableMapping[str, Any], factor_id: Any, *,
+                   settings: AuthSettings | None = None,
+                   client_factory: Callable[[str, str], Any] | None = None,
+                   now: float | None = None) -> dict:
+    settings = settings or current_settings()
+    now_value = float(now if now is not None else time.time())
+    requested = str(factor_id or "").strip()
+    client = _new_bound_client(
+        state, settings=settings, client_factory=client_factory, now=now_value)
+    if client is None or not requested:
+        return {"ok": False, "status": "mfa_error", "error_code": "MFA_FACTOR_INVALID"}
+    try:
+        factors = _list_factors_with_client(client)
+        verified_ids = {item["id"] for item in factors if item["status"] == "verified"}
+        enrollment_id = str(state.get("pending_factor_id") or "")
+        if requested not in verified_ids and requested != enrollment_id:
+            return {"ok": False, "status": "mfa_error", "error_code": "MFA_FACTOR_NOT_OWNED"}
+        response = client.auth.mfa.challenge({"factor_id": requested})
+        challenge_id = str(_read(response, "id") or "").strip()
+        if not challenge_id:
+            raise RuntimeError("MFA_CHALLENGE_RESPONSE_INVALID")
+        state["pending_factor_id"] = requested
+        state["pending_challenge_id"] = challenge_id
+        state["mfa_status"] = "verification_pending"
+        return {"ok": True, "status": "verification_pending",
+                "factor_id": requested, "challenge_id": challenge_id}
+    except Exception:
+        state.pop("pending_challenge_id", None)
+        return {"ok": False, "status": "mfa_error", "error_code": "MFA_CHALLENGE_FAILED"}
+
+
+def _mfa_verify_values(response: Any, *, expected_user_id: str,
+                       now: float) -> dict | None:
+    access_token = _read(response, "access_token")
+    refresh_token = _read(response, "refresh_token")
+    user = _read(response, "user")
+    if not access_token or not refresh_token or str(_read(user, "id") or "") != expected_user_id:
+        return None
+    expires_at = _read(response, "expires_at")
+    if not expires_at:
+        try:
+            expires_at = int(now + float(_read(response, "expires_in")))
+        except (TypeError, ValueError):
+            return None
+    try:
+        expires_at = int(expires_at)
+    except (TypeError, ValueError):
+        return None
+    return {"access_token": str(access_token), "refresh_token": str(refresh_token),
+            "expires_at": expires_at}
+
+
+def verify_totp(state: MutableMapping[str, Any], code: Any, *,
+                settings: AuthSettings | None = None,
+                client_factory: Callable[[str, str], Any] | None = None,
+                now: float | None = None) -> dict:
+    code_value = str(code or "").strip()
+    if not MFA_CODE_PATTERN.fullmatch(code_value):
+        return {"ok": False, "status": "validation_error", "error_code": "MFA_CODE_INVALID"}
+    factor_id = str(state.get("pending_factor_id") or "")
+    challenge_id = str(state.get("pending_challenge_id") or "")
+    expected_user_id = str(state.get("auth_user_id") or "")
+    if not factor_id or not challenge_id or not expected_user_id:
+        return {"ok": False, "status": "mfa_error", "error_code": "MFA_CHALLENGE_REQUIRED"}
+    settings = settings or current_settings()
+    now_value = float(now if now is not None else time.time())
+    client = _new_bound_client(
+        state, settings=settings, client_factory=client_factory, now=now_value)
+    if client is None:
+        return {"ok": False, "status": "session_expired", "error_code": "AUTH_SESSION_INVALID"}
+    try:
+        response = client.auth.mfa.verify({
+            "factor_id": factor_id,
+            "challenge_id": challenge_id,
+            "code": code_value,
+        })
+        values = _mfa_verify_values(
+            response, expected_user_id=expected_user_id, now=now_value)
+        if values is None:
+            raise RuntimeError("MFA_VERIFY_RESPONSE_INVALID")
+        state.update(values)
+        if not _bind_client_session(state, client, now_value):
+            raise RuntimeError("MFA_VERIFY_SESSION_BIND_FAILED")
+        aal = _refresh_mfa_state_with_client(
+            state, client, app_env=settings.app_env)
+        if not aal.get("ok") or state.get("auth_aal") != "aal2":
+            return _set_mfa_error(state)
+        _clear_pending_mfa(state)
+        return {"ok": True, "status": "verified"}
+    except Exception:
+        # Keep the pending challenge for a normal wrong-code retry, but expose no code/error.
+        return {"ok": False, "status": "verification_failed", "error_code": "MFA_VERIFY_FAILED"}
+
+
+def unenroll_totp(state: MutableMapping[str, Any], factor_id: Any, *,
+                  settings: AuthSettings | None = None,
+                  client_factory: Callable[[str, str], Any] | None = None,
+                  now: float | None = None) -> dict:
+    settings = settings or current_settings()
+    if state.get("auth_aal") != "aal2" or state.get("mfa_verified") is not True:
+        return {"ok": False, "status": "forbidden", "error_code": "AAL2_REQUIRED"}
+    requested = str(factor_id or "").strip()
+    now_value = float(now if now is not None else time.time())
+    client = _new_bound_client(
+        state, settings=settings, client_factory=client_factory, now=now_value)
+    if client is None or not requested:
+        return {"ok": False, "status": "mfa_error", "error_code": "MFA_FACTOR_INVALID"}
+    try:
+        verified = [item for item in _list_factors_with_client(client)
+                    if item["status"] == "verified"]
+        if requested not in {item["id"] for item in verified}:
+            return {"ok": False, "status": "mfa_error", "error_code": "MFA_FACTOR_NOT_OWNED"}
+        if settings.app_env == "production" and len(verified) <= 1:
+            return {"ok": False, "status": "forbidden", "error_code": "MFA_LAST_FACTOR_REQUIRED"}
+        client.auth.mfa.unenroll({"factor_id": requested})
+        refresh = client.auth.refresh_session(str(state.get("refresh_token") or ""))
+        values = _session_values(refresh, now_value)
+        if not values or values["auth_user_id"] != str(state.get("auth_user_id")):
+            raise RuntimeError("MFA_UNENROLL_REFRESH_FAILED")
+        state.update(values)
+        if not _bind_client_session(state, client, now_value):
+            raise RuntimeError("MFA_UNENROLL_BIND_FAILED")
+        return _refresh_mfa_state_with_client(
+            state, client, app_env=settings.app_env)
+    except Exception:
+        return {"ok": False, "status": "mfa_error", "error_code": "MFA_UNENROLL_FAILED"}
+
+
+def cancel_totp_enrollment(state: MutableMapping[str, Any], *,
+                           settings: AuthSettings | None = None,
+                           client_factory: Callable[[str, str], Any] | None = None,
+                           now: float | None = None) -> dict:
+    """Best-effort removal of this session's unverified factor and QR material."""
+    factor_id = str(state.get("pending_factor_id") or "")
+    settings = settings or current_settings()
+    now_value = float(now if now is not None else time.time())
+    remote_ok = True
+    try:
+        if factor_id:
+            client = _new_bound_client(
+                state, settings=settings, client_factory=client_factory, now=now_value)
+            if client is None:
+                remote_ok = False
+            else:
+                factors = _list_factors_with_client(client)
+                unverified = {
+                    item["id"] for item in factors
+                    if item.get("status") == "unverified"
+                }
+                if factor_id in unverified:
+                    client.auth.mfa.unenroll({"factor_id": factor_id})
+                else:
+                    remote_ok = False
+    except Exception:
+        remote_ok = False
+    finally:
+        _clear_pending_mfa(state)
+        if state.get("auth_aal") == "aal1":
+            state["mfa_status"] = "enrollment_required"
+            state["mfa_required"] = True
+            state["mfa_verified"] = False
+    return {"ok": True, "status": "cancelled", "remote_ok": remote_ok}
+
+
+def mfa_access_allowed(state: MutableMapping[str, Any], *,
+                       settings: AuthSettings | None = None) -> bool:
+    settings = settings or current_settings()
+    if settings.provider == "legacy":
+        return settings.app_env != "production"
+    if state.get("auth_aal") == "aal2" and state.get("mfa_verified") is True:
+        return True
+    # Tenant policies are AAL2-restrictive once migrations are applied. Keeping
+    # a development-only AAL1 UI bypass would produce a misleading successful
+    # login followed by RLS failures, so Supabase sessions always stop here.
+    return False
 
 
 def _apply_profile(state: MutableMapping[str, Any], client: Any, user_id: str,
@@ -387,8 +783,15 @@ def sign_in(email: Any, password: Any, state: MutableMapping[str, Any], *,
             raise RuntimeError("AUTH_SESSION_INVALID")
         clear_auth_session(state)
         state.update(session_values)
-        return _load_profile_for_session(
+        profile_result = _load_profile_for_session(
             state, client, profile_loader=profile_loader, now=now_value)
+        if not profile_result.get("ok"):
+            return profile_result
+        mfa_result = _refresh_mfa_state_with_client(
+            state, client, app_env=settings.app_env)
+        if not mfa_result.get("ok"):
+            return mfa_result
+        return {**profile_result, "mfa_status": mfa_result["status"]}
     except Exception:
         last_attempt = state.get("auth_last_attempt_at")
         clear_auth_session(state)
@@ -422,8 +825,15 @@ def refresh_auth_session(state: MutableMapping[str, Any], *,
         clear_auth_session(state)
         state.update(session_values)
         state["auth_last_refresh_at"] = now_value
-        return _load_profile_for_session(
+        profile_result = _load_profile_for_session(
             state, client, profile_loader=profile_loader, now=now_value)
+        if not profile_result.get("ok"):
+            return profile_result
+        mfa_result = _refresh_mfa_state_with_client(
+            state, client, app_env=settings.app_env)
+        if not mfa_result.get("ok"):
+            return mfa_result
+        return {**profile_result, "mfa_status": mfa_result["status"]}
     except Exception:
         clear_auth_session(state)
         return {"ok": False, "status": "session_expired", "error_code": "AUTH_SESSION_EXPIRED"}
@@ -482,21 +892,23 @@ def restore_session(state: MutableMapping[str, Any], *,
             profile_loader=profile_loader,
             now=now_value,
         )
+    factory = client_factory or _default_client_factory
+    try:
+        client = factory(settings.supabase_url, settings.public_key)
+    except Exception:
+        _clear_profile_state(state)
+        _store_profile_state(state, status="profile_error", checked_at=now_value)
+        return {"ok": False, "status": "profile_error",
+                "error_code": "AUTH_PROFILE_LOAD_FAILED"}
     if _profile_reload_due(state, now_value):
-        factory = client_factory or _default_client_factory
-        try:
-            client = factory(settings.supabase_url, settings.public_key)
-        except Exception:
-            _clear_profile_state(state)
-            _store_profile_state(
-                state, status="profile_error", checked_at=now_value)
-            return {
-                "ok": False,
-                "status": "profile_error",
-                "error_code": "AUTH_PROFILE_LOAD_FAILED",
-            }
-        return _load_profile_for_session(
+        profile_result = _load_profile_for_session(
             state, client, profile_loader=profile_loader, now=now_value)
+        if not profile_result.get("ok"):
+            return profile_result
+    elif not _bind_client_session(state, client, now_value):
+        clear_auth_session(state)
+        return {"ok": False, "status": "session_expired",
+                "error_code": "AUTH_SESSION_INVALID"}
     role = rbac.effective_role(
         authenticated=state.get("authenticated") is True,
         provider=state.get("auth_session_provider"),
@@ -512,7 +924,11 @@ def restore_session(state: MutableMapping[str, Any], *,
             else "profile_error",
             "error_code": "AUTH_PROFILE_UNAVAILABLE",
         }
-    return {"ok": True, "status": "loaded"}
+    mfa_result = _refresh_mfa_state_with_client(
+        state, client, app_env=settings.app_env)
+    if not mfa_result.get("ok"):
+        return mfa_result
+    return {"ok": True, "status": "loaded", "mfa_status": mfa_result["status"]}
 
 
 def is_authenticated(state: MutableMapping[str, Any], *,

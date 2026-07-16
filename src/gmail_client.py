@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass
 from email.mime.text import MIMEText
 from pathlib import Path
+from typing import Any, Callable
+from uuid import UUID
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -16,13 +19,53 @@ SCOPES = ["https://www.googleapis.com/auth/gmail.modify",
           "https://www.googleapis.com/auth/gmail.send"]
 
 
+@dataclass(frozen=True, slots=True)
+class GmailTenantContext:
+    organization_id: str
+    integration_id: str
+    external_account_id: str | None = None
+    secret_reference: str | None = None
+
+    def __post_init__(self) -> None:
+        for value in (self.organization_id, self.integration_id):
+            try:
+                parsed = UUID(str(value))
+            except (TypeError, ValueError, AttributeError):
+                raise RuntimeError("GMAIL_TENANT_MAPPING_REQUIRED") from None
+            if not parsed.int:
+                raise RuntimeError("GMAIL_TENANT_MAPPING_REQUIRED")
+
+
 class GmailClient:
-    def __init__(self):
+    def __init__(self, context: GmailTenantContext, *,
+                 credential_loader: Callable[[str], Any] | None = None,
+                 service_factory: Callable[..., Any] | None = None):
+        if not isinstance(context, GmailTenantContext):
+            raise RuntimeError("GMAIL_TENANT_MAPPING_REQUIRED")
+        self.context = context
+        self._credential_loader = credential_loader
+        self._service_factory = service_factory or build
         self.service = self._authenticate()
         self._label_cache: dict[str, str] = {}
+        self._verify_external_account()
 
     # ---------- المصادقة ----------
     def _authenticate(self):
+        if self._credential_loader is not None:
+            if not self.context.secret_reference:
+                raise RuntimeError("GMAIL_SECRET_REFERENCE_REQUIRED")
+            try:
+                creds = self._credential_loader(self.context.secret_reference)
+            except Exception:
+                raise RuntimeError("GMAIL_SECRET_RESOLUTION_FAILED") from None
+            if creds is None:
+                raise RuntimeError("GMAIL_SECRET_RESOLUTION_FAILED")
+            return self._service_factory("gmail", "v1", credentials=creds)
+
+        # The legacy local token is development-only and explicitly mapped to one
+        # integration. Production fails closed until the reviewed Vault adapter exists.
+        if config.APP_ENV == "production" or config.GMAIL_SECRET_PROVIDER != "local_file":
+            raise RuntimeError("GMAIL_ENCRYPTED_SECRET_PROVIDER_REQUIRED")
         creds = None
         token_path = Path(config.GMAIL_TOKEN_FILE)
         if token_path.exists():
@@ -41,7 +84,21 @@ class GmailClient:
                     config.GMAIL_CREDENTIALS_FILE, SCOPES)
                 creds = flow.run_local_server(port=0)
             token_path.write_text(creds.to_json(), encoding="utf-8")
-        return build("gmail", "v1", credentials=creds)
+        return self._service_factory("gmail", "v1", credentials=creds)
+
+    def _verify_external_account(self) -> None:
+        expected = str(self.context.external_account_id or "").strip().lower()
+        if not expected:
+            if config.APP_ENV == "production":
+                raise RuntimeError("GMAIL_EXTERNAL_ACCOUNT_REQUIRED")
+            return
+        try:
+            profile = self.service.users().getProfile(userId="me").execute()
+            actual = str(profile.get("emailAddress") or "").strip().lower()
+        except Exception:
+            raise RuntimeError("GMAIL_ACCOUNT_VERIFICATION_FAILED") from None
+        if not actual or actual != expected:
+            raise RuntimeError("GMAIL_ACCOUNT_MAPPING_MISMATCH")
 
     # ---------- Labels ----------
     def _label_id(self, name: str) -> str:

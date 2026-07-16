@@ -54,7 +54,12 @@ NEW_PY_SCRIPTS = [
     "scripts/production_readiness_check.py", "scripts/local_health_check.py",
     "scripts/test_production_validation.py",
 ]
-NEW_DOCS = ["PRODUCTION-OPERATIONS-RUNBOOK.md", "PRODUCTION-VALIDATION-CHECKLIST.md"]
+NEW_DOCS = [
+    "PRODUCTION-OPERATIONS-RUNBOOK.md",
+    "PRODUCTION-VALIDATION-CHECKLIST.md",
+    "MULTITENANT-MIGRATION-GUIDE.md",
+    "TENANT-SECURITY-CHECKLIST.md",
+]
 
 _ENV_HASH_BEFORE = (hashlib.sha256((ROOT / ".env").read_bytes()).hexdigest()
                     if (ROOT / ".env").exists() else None)
@@ -296,14 +301,14 @@ class HygieneTests(unittest.TestCase):
             debug_dashboard="false", dashboard_username="", dashboard_password="")
         self.assertIn("AUTH_PROVIDER_LEGACY_FORBIDDEN", report["errors"])
 
-    def test_29_rbac_unchanged(self):
+    def test_29_rbac_extended_for_tenant_security(self):
         self.assertTrue(rbac.has_permission("recruiter", rbac.PULL_GMAIL))
         self.assertFalse(rbac.has_permission("viewer", rbac.EXPORT_EXCEL))
-        self.assertEqual(len(rbac.ALL_PERMISSIONS), 17)
-        porcelain = subprocess.run(
-            ["git", "status", "--porcelain", "--", "src/rbac.py"],
-            cwd=str(ROOT), capture_output=True, text=True, timeout=30).stdout.strip()
-        self.assertEqual(porcelain, "")
+        self.assertTrue(rbac.has_permission("viewer", rbac.VIEW_SECURITY_SETTINGS))
+        self.assertTrue(rbac.has_permission("owner", rbac.MANAGE_MEMBERS))
+        self.assertTrue(rbac.has_permission("admin", rbac.MANAGE_MEMBERS))
+        self.assertFalse(rbac.has_permission("recruiter", rbac.MANAGE_MEMBERS))
+        self.assertEqual(len(rbac.ALL_PERMISSIONS), 20)
 
     def test_30_schema_current_untouched(self):
         porcelain = subprocess.run(

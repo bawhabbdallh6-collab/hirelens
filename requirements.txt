@@ -6,7 +6,7 @@ anthropic>=0.40.0
 google-genai>=0.3.0
 
 # --- Database & Storage (Supabase) ---
-supabase>=2.10.0
+supabase>=2.31.0,<3
 
 # --- Gmail ---
 google-api-python-client>=2.140.0

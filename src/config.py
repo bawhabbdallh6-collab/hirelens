@@ -2,12 +2,54 @@
 from __future__ import annotations
 
 import os
+import re
+from io import StringIO
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-load_dotenv(PROJECT_ROOT / ".env")
+_ENV_PATH = PROJECT_ROOT / ".env"
+IS_DASHBOARD_PROCESS = (
+    os.getenv("HIRELENS_PROCESS_ROLE", "").strip().lower() == "dashboard"
+)
+
+# Streamlit receives only settings its user-scoped code needs. A filtered
+# stream avoids loading worker-only Gmail settings or SUPABASE_SERVICE_KEY from
+# the local .env into the Dashboard process. Deployments should likewise avoid
+# injecting those worker secrets into the Streamlit service environment.
+_DASHBOARD_ENV_ALLOWLIST = frozenset({
+    "AI_PROVIDER", "ANTHROPIC_API_KEY", "CLAUDE_MODEL",
+    "GEMINI_API_KEY", "GEMINI_MODEL",
+    "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_ANON_KEY",
+    "SUPABASE_STORAGE_BUCKET", "APP_ENV", "AUTH_PROVIDER",
+    "INVITATION_EDGE_FUNCTION", "DASHBOARD_USERNAME", "DASHBOARD_PASSWORD",
+    "STRONG_MATCH_THRESHOLD", "DEBUG_DASHBOARD",
+})
+
+
+def _load_dashboard_environment() -> None:
+    if not _ENV_PATH.exists():
+        return
+    selected_lines: list[str] = []
+    assignment = re.compile(
+        r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+    with _ENV_PATH.open("r", encoding="utf-8-sig") as handle:
+        for line in handle:
+            match = assignment.match(line)
+            if match and match.group(1) in _DASHBOARD_ENV_ALLOWLIST:
+                selected_lines.append(line)
+    if selected_lines:
+        load_dotenv(stream=StringIO("".join(selected_lines)), override=False)
+
+
+if IS_DASHBOARD_PROCESS:
+    # An inherited worker secret is a deployment error. Remove it from this
+    # process and keep the exported config attribute empty/fail-closed.
+    os.environ.pop("SUPABASE_SERVICE_KEY", None)
+    _load_dashboard_environment()
+else:
+    load_dotenv(_ENV_PATH)
 
 
 def _get(name: str, default: str = "") -> str:
@@ -35,7 +77,7 @@ GEMINI_MODEL = _get("GEMINI_MODEL", "gemini-2.5-flash")
 
 # ===== Supabase =====
 SUPABASE_URL = _get("SUPABASE_URL")
-SUPABASE_SERVICE_KEY = _get("SUPABASE_SERVICE_KEY")
+SUPABASE_SERVICE_KEY = "" if IS_DASHBOARD_PROCESS else _get("SUPABASE_SERVICE_KEY")
 SUPABASE_PUBLISHABLE_KEY = _get("SUPABASE_PUBLISHABLE_KEY")
 SUPABASE_ANON_KEY = _get("SUPABASE_ANON_KEY")
 SUPABASE_STORAGE_BUCKET = _get("SUPABASE_STORAGE_BUCKET", "cvs")
@@ -48,11 +90,21 @@ APP_ENV = _get("APP_ENV", "development").strip().lower()
 # ===== المصادقة =====
 # supabase هو الوضع الافتراضي. legacy انتقال مؤقت للتطوير فقط — ممنوع في production.
 AUTH_PROVIDER = _get("AUTH_PROVIDER", "supabase").lower()
+# Reviewed Supabase Edge Function that delivers one-time organization invites.
+# Empty means invitation creation remains disabled (fail closed).
+INVITATION_EDGE_FUNCTION = _get("INVITATION_EDGE_FUNCTION")
 
 # ===== Gmail =====
 # المسارات النسبية تُحل من جذر المشروع حتى يعمل التشغيل من أي مجلد
 GMAIL_CREDENTIALS_FILE = str((PROJECT_ROOT / _get("GMAIL_CREDENTIALS_FILE", "credentials.json")).resolve())
 GMAIL_TOKEN_FILE = str((PROJECT_ROOT / _get("GMAIL_TOKEN_FILE", "token.json")).resolve())
+# Multi-tenant worker identity. Both values are mandatory for any worker cycle;
+# there is no silent default organization.
+GMAIL_ORGANIZATION_ID = _get("GMAIL_ORGANIZATION_ID")
+GMAIL_INTEGRATION_ID = _get("GMAIL_INTEGRATION_ID")
+# local_file is development-only. Production requires a reviewed Vault/Secret
+# Manager adapter before multi-client OAuth is enabled.
+GMAIL_SECRET_PROVIDER = _get("GMAIL_SECRET_PROVIDER", "local_file").lower()
 GMAIL_SOURCE_LABEL = _get("GMAIL_SOURCE_LABEL", "INBOX")
 GMAIL_PROCESSED_LABEL = _get("GMAIL_PROCESSED_LABEL", "CV_Processed")
 GMAIL_FAILED_LABEL = _get("GMAIL_FAILED_LABEL", "CV_Failed")

@@ -19,9 +19,10 @@ for _stream in (sys.stdout, sys.stderr):
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import config  # noqa: E402
-import storage  # noqa: E402
 
 SENSITIVE_TABLES = [
+    "organizations", "organization_members", "organization_invitations",
+    "organization_integrations",
     "users", "candidates", "resumes", "jobs", "job_requirements",
     "candidate_job_matches", "email_logs", "processing_logs",
     "tags", "candidate_tags", "candidate_status_history",
@@ -37,7 +38,10 @@ def _bucket_attr(bucket, name: str):
 def check_bucket_private() -> str:
     """يرجع PASS | FAIL | UNKNOWN — لا يفترض private عند عدم اليقين."""
     try:
-        buckets = storage.db().storage.list_buckets()
+        from supabase import create_client
+        # Read-only administrative metadata check; no tenant business table access.
+        admin_client = create_client(config.SUPABASE_URL, config.SUPABASE_SERVICE_KEY)
+        buckets = admin_client.storage.list_buckets()
     except Exception as e:
         print(f"UNKNOWN: تعذّر جلب قائمة buckets [{type(e).__name__}].")
         return "UNKNOWN"

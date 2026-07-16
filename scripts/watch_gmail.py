@@ -25,7 +25,8 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 import config  # noqa: E402
 import pipeline  # noqa: E402
 import safe_log  # noqa: E402
-from ingestion_lock import FileLock, WATCHER_LOCK_PATH, ingestion_lock  # noqa: E402
+from gmail_client import GmailTenantContext  # noqa: E402
+from ingestion_lock import FileLock, scoped_ingestion_lock, scoped_lock_path  # noqa: E402
 
 # قفلان مختلفان بغرضين مختلفين:
 #   1) watcher process lock (.runtime/gmail_watcher.lock): يمنع تشغيل نسخة ثانية من
@@ -55,7 +56,9 @@ def _print_cycle_summary(cycle: int, started: str, interval_min: float, s: dict)
 
 
 def _run_watcher() -> int:
-    config.check_required("SUPABASE_URL", "SUPABASE_SERVICE_KEY")
+    config.check_required(
+        "SUPABASE_URL", "SUPABASE_SERVICE_KEY",
+        "GMAIL_ORGANIZATION_ID", "GMAIL_INTEGRATION_ID")
     config.require_ai_key()
 
     if not config.GMAIL_AUTO_POLL:
@@ -72,11 +75,13 @@ def _run_watcher() -> int:
         started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         try:
             # قفل ingestion يُحتجز أثناء run_once() فقط — يخرج من الـ with قبل sleep
-            with ingestion_lock() as acquired:
+            with scoped_ingestion_lock(config.GMAIL_INTEGRATION_ID) as acquired:
                 if not acquired:
                     print("Ingestion already running; cycle skipped")
                 else:
-                    summary = pipeline.run_once()
+                    summary = pipeline.run_once(GmailTenantContext(
+                        config.GMAIL_ORGANIZATION_ID,
+                        config.GMAIL_INTEGRATION_ID))
                     _print_cycle_summary(cycle, started, interval_min, summary)
         except KeyboardInterrupt:
             print("\n👋 توقف المراقب.")
@@ -94,7 +99,13 @@ def _run_watcher() -> int:
 
 def main() -> int:
     # watcher process lock — نسخة واحدة من عملية المراقبة (منفصل عن قفل ingestion)
-    watcher_lock = FileLock(WATCHER_LOCK_PATH)
+    try:
+        watcher_path = scoped_lock_path(
+            "gmail_watcher", config.GMAIL_INTEGRATION_ID)
+    except ValueError:
+        print("Watcher tenant mapping invalid")
+        return 1
+    watcher_lock = FileLock(watcher_path)
     lock_state = watcher_lock.acquire()
     if lock_state == "busy":
         print("Watcher already running")

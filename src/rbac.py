@@ -35,6 +35,9 @@ PULL_GMAIL = "pull_gmail"
 VIEW_EMAIL_LOGS = "view_email_logs"
 EXPORT_EXCEL = "export_excel"
 REFRESH_DATA = "refresh_data"
+VIEW_SECURITY_SETTINGS = "view_security_settings"
+MANAGE_ORGANIZATION = "manage_organization"
+MANAGE_MEMBERS = "manage_members"
 
 ALL_PERMISSIONS = frozenset({
     VIEW_OVERVIEW,
@@ -54,6 +57,9 @@ ALL_PERMISSIONS = frozenset({
     VIEW_EMAIL_LOGS,
     EXPORT_EXCEL,
     REFRESH_DATA,
+    VIEW_SECURITY_SETTINGS,
+    MANAGE_ORGANIZATION,
+    MANAGE_MEMBERS,
 })
 
 # Keep this list explicit: future owner/admin security permissions must not be
@@ -76,6 +82,7 @@ _RECRUITER_PERMISSIONS = frozenset({
     VIEW_EMAIL_LOGS,
     EXPORT_EXCEL,
     REFRESH_DATA,
+    VIEW_SECURITY_SETTINGS,
 })
 _VIEWER_PERMISSIONS = frozenset({
     VIEW_OVERVIEW,
@@ -85,10 +92,12 @@ _VIEWER_PERMISSIONS = frozenset({
     VIEW_CANDIDATE_PROFILE,
     PREVIEW_CV,
     REFRESH_DATA,
+    VIEW_SECURITY_SETTINGS,
 })
 
-# Owner and Admin intentionally share all current operational permissions.
-# Their distinction will matter only in a later user/organization-management phase.
+# Owner and Admin share the current organization-management surface. Database
+# triggers still reserve owner-role changes and the last-owner invariant to an
+# existing Owner, so this UI matrix is not the final authorization boundary.
 ROLE_PERMISSIONS = MappingProxyType({
     OWNER: frozenset(ALL_PERMISSIONS),
     ADMIN: frozenset(ALL_PERMISSIONS),
@@ -104,6 +113,8 @@ PAGE_PERMISSIONS = MappingProxyType({
     "ملف مرشح": VIEW_CANDIDATE_PROFILE,
     "رفع CV يدويًا": UPLOAD_CV,
     "سجل الإيميلات": VIEW_EMAIL_LOGS,
+    "إعدادات الأمان": VIEW_SECURITY_SETTINGS,
+    "إدارة المؤسسة": MANAGE_MEMBERS,
 })
 
 ROLE_LABELS_AR = MappingProxyType({
@@ -203,6 +214,32 @@ def effective_role(*, authenticated: bool, provider: Any, role: Any,
     return None
 
 
+def effective_tenant_role(*, authenticated: bool, provider: Any,
+                          profile_status: Any, is_active: Any,
+                          auth_aal: Any, mfa_verified: Any,
+                          app_env: Any, tenant_status: Any,
+                          organization_role: Any) -> str | None:
+    """Resolve authorization only from a verified organization membership.
+
+    ``profiles.role`` is intentionally absent: it remains identity compatibility
+    data and cannot grant tenant permissions.
+    """
+    if authenticated is not True or is_active is not True:
+        return None
+    if str(provider or "").strip().lower() != "supabase":
+        return None
+    if str(profile_status or "").strip().lower() != "loaded":
+        return None
+    if str(tenant_status or "").strip().lower() != "loaded":
+        return None
+    environment = str(app_env or "development").strip().lower()
+    if environment == "production" and (
+            str(auth_aal or "").strip().lower() != "aal2"
+            or mfa_verified is not True):
+        return None
+    return normalize_role(organization_role)
+
+
 _T = TypeVar("_T")
 
 
@@ -221,9 +258,10 @@ __all__ = [
     "VIEW_CANDIDATES", "VIEW_CANDIDATE_PROFILE", "CHANGE_CANDIDATE_STATUS",
     "PREVIEW_CV", "DOWNLOAD_CV", "UPLOAD_CV", "PULL_GMAIL",
     "VIEW_EMAIL_LOGS", "EXPORT_EXCEL", "REFRESH_DATA",
+    "VIEW_SECURITY_SETTINGS", "MANAGE_ORGANIZATION", "MANAGE_MEMBERS",
     "PROFILE_PERMISSIONS_UNAVAILABLE_MESSAGE", "PAGE_DENIED_MESSAGE",
     "ACTION_DENIED_MESSAGE", "PermissionDenied", "normalize_role",
     "has_permission", "require_permission", "allowed_pages", "page_permission",
     "role_label_ar", "role_description_ar", "permission_denied_message",
-    "effective_role", "authorized_call",
+    "effective_role", "effective_tenant_role", "authorized_call",
 ]

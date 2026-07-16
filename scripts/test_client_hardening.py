@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import auth_client  # noqa: E402
 import rbac  # noqa: E402
+import runtime_security  # noqa: E402
 from runtime_security import validate_runtime_security_config  # noqa: E402
 import client_preflight  # noqa: E402
 
@@ -44,6 +45,8 @@ DEV_SETTINGS_LEGACY = auth_client.AuthSettings(
 
 # قيمة سرية علامة — يجب ألا تظهر في أي مخرجات preflight
 SECRET_MARKER = "MARKER-service-role-secret-9f3a7c"
+ANON_JWT = "e30.eyJyb2xlIjoiYW5vbiJ9.signature"
+SERVICE_ROLE_JWT = "e30.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.signature"
 
 MOCK_ENV_PROD_OK = {
     "APP_ENV": "production", "AUTH_PROVIDER": "supabase",
@@ -102,7 +105,31 @@ class RuntimeSecurityTests(unittest.TestCase):
         self.assertIn("SUPABASE_PUBLIC_KEY_MISSING", report["errors"])
         # anon وحده يكفي
         self.assertTrue(_validate(supabase_publishable_key="",
-                                  supabase_anon_key="anon_test")["ok"])
+                                  supabase_anon_key=ANON_JWT)["ok"])
+
+    def test_04b_production_rejects_privileged_key_in_public_slot(self):
+        for value in ("sb_secret_test_only", SERVICE_ROLE_JWT):
+            with self.subTest(kind=runtime_security.classify_supabase_client_key(value)):
+                report = _validate(supabase_publishable_key=value)
+                self.assertFalse(report["ok"])
+                self.assertIn("SUPABASE_PUBLIC_KEY_PRIVILEGED", report["errors"])
+                self.assertNotIn(value, repr(report))
+
+    def test_04c_production_rejects_unrecognized_public_key(self):
+        value = "not-a-public-key"
+        report = _validate(supabase_publishable_key=value)
+        self.assertIn("SUPABASE_PUBLIC_KEY_UNRECOGNIZED", report["errors"])
+        self.assertNotIn(value, repr(report))
+
+    def test_04d_auth_boundary_rejects_service_role_key(self):
+        settings = auth_client.AuthSettings(
+            provider="supabase", supabase_url="https://client.supabase.co",
+            public_key=SERVICE_ROLE_JWT, legacy_username="", legacy_password="",
+            app_env="production")
+        status = auth_client.auth_config_status(settings)
+        self.assertFalse(status["ok"])
+        self.assertEqual(status["error_code"], "SUPABASE_PUBLIC_KEY_PRIVILEGED")
+        self.assertNotIn(SERVICE_ROLE_JWT, repr(status))
 
     def test_05_production_rejects_debug_dashboard(self):
         report = _validate(debug_dashboard="true")

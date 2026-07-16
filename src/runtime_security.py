@@ -15,6 +15,9 @@ development / test: يبقى legacy مسموحًا مؤقتًا للتطوير �
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 from typing import Any
 
 VALID_APP_ENVS = frozenset({"development", "test", "production"})
@@ -25,10 +28,48 @@ RUNTIME_SECURITY_MESSAGE_AR = "إعدادات الأمان الخاصة ببيئ
 # نفس أسلوب اكتشاف القوالب غير المعبأة في auth_client/config — بلا كشف قيم
 _PLACEHOLDER_MARKERS = ("←", "اكتب", "ضع_", "YOUR-PROJECT")
 
+PUBLIC_KEY = "public"
+PRIVILEGED_KEY = "privileged"
+UNKNOWN_KEY = "unknown"
+MISSING_KEY = "missing"
+
 
 def _configured(value: Any) -> bool:
     text = str(value or "").strip()
     return bool(text) and not any(marker in text for marker in _PLACEHOLDER_MARKERS)
+
+
+def classify_supabase_client_key(value: Any) -> str:
+    """Classify a Dashboard key without logging or returning the key itself.
+
+    Modern publishable keys are explicitly public.  Legacy JWT keys are decoded
+    locally only far enough to inspect the ``role`` claim; the signature and all
+    other claims are deliberately ignored.  A secret/service-role key is never
+    valid in an end-user process.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return MISSING_KEY
+    lowered = text.lower()
+    if lowered.startswith("sb_secret_"):
+        return PRIVILEGED_KEY
+    if lowered.startswith("sb_publishable_"):
+        return PUBLIC_KEY
+    parts = text.split(".")
+    if len(parts) != 3 or len(parts[1]) > 8192:
+        return UNKNOWN_KEY
+    try:
+        encoded = parts[1] + ("=" * (-len(parts[1]) % 4))
+        payload = json.loads(base64.urlsafe_b64decode(encoded).decode("utf-8"))
+    except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError,
+            binascii.Error):
+        return UNKNOWN_KEY
+    role = str(payload.get("role") or "").strip().lower() if isinstance(payload, dict) else ""
+    if role == "service_role":
+        return PRIVILEGED_KEY
+    if role == "anon":
+        return PUBLIC_KEY
+    return UNKNOWN_KEY
 
 
 def _truthy(value: Any) -> bool:
@@ -55,6 +96,17 @@ def validate_runtime_security_config(*, app_env: Any, auth_provider: Any,
     debug_on = debug_dashboard if isinstance(debug_dashboard, bool) else _truthy(debug_dashboard)
     has_legacy_creds = bool(str(dashboard_username or "").strip()
                             or str(dashboard_password or "").strip())
+    configured_keys = [
+        value for value in (supabase_publishable_key, supabase_anon_key)
+        if _configured(value)
+    ]
+    key_classes = [classify_supabase_client_key(value) for value in configured_keys]
+    selected_key = (supabase_publishable_key if _configured(supabase_publishable_key)
+                    else supabase_anon_key)
+    selected_key_class = classify_supabase_client_key(selected_key)
+
+    if PRIVILEGED_KEY in key_classes:
+        errors.append("SUPABASE_PUBLIC_KEY_PRIVILEGED")
 
     if env == PRODUCTION:
         if provider != "supabase":
@@ -64,6 +116,8 @@ def validate_runtime_security_config(*, app_env: Any, auth_provider: Any,
             errors.append("SUPABASE_URL_MISSING")
         if not (_configured(supabase_publishable_key) or _configured(supabase_anon_key)):
             errors.append("SUPABASE_PUBLIC_KEY_MISSING")
+        elif selected_key_class == UNKNOWN_KEY:
+            errors.append("SUPABASE_PUBLIC_KEY_UNRECOGNIZED")
         if debug_on:
             errors.append("DEBUG_DASHBOARD_ENABLED")
         if has_legacy_creds:

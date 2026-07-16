@@ -16,11 +16,35 @@ import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import UUID
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent  # ثابت — لا يعتمد على CWD
 RUNTIME_DIR = PROJECT_ROOT / ".runtime"
 INGESTION_LOCK_PATH = RUNTIME_DIR / "gmail_ingestion.lock"
 WATCHER_LOCK_PATH = RUNTIME_DIR / "gmail_watcher.lock"
+
+
+def scoped_lock_path(kind: str, integration_id: str) -> Path:
+    """Return a deterministic per-integration lock path or fail closed."""
+    if kind not in {"gmail_ingestion", "gmail_watcher"}:
+        raise ValueError("LOCK_KIND_INVALID")
+    try:
+        scope = str(UUID(str(integration_id)))
+    except (TypeError, ValueError, AttributeError):
+        raise ValueError("INTEGRATION_ID_INVALID") from None
+    return RUNTIME_DIR / f"{kind}-{scope}.lock"
+
+
+@contextmanager
+def scoped_ingestion_lock(integration_id: str):
+    """One ingestion execution per mailbox, without blocking other tenants."""
+    lock = FileLock(scoped_lock_path("gmail_ingestion", integration_id))
+    acquired = lock.acquire() == "acquired"
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            lock.release()
 
 
 class FileLock:

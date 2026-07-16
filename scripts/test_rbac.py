@@ -129,7 +129,7 @@ class RbacTests(unittest.TestCase):
 
     def test_28_recruiter_pages_include_operational_pages(self):
         pages = set(rbac.allowed_pages("recruiter"))
-        self.assertEqual(pages, set(rbac.PAGE_PERMISSIONS))
+        self.assertEqual(pages, set(rbac.PAGE_PERMISSIONS) - {"إدارة المؤسسة"})
 
     def test_29_unknown_permission_is_rejected(self):
         self.assertFalse(rbac.has_permission("owner", "unknown_permission"))
@@ -265,6 +265,7 @@ class RbacTests(unittest.TestCase):
             "تفاصيل وظيفة",
             "المرشحون",
             "ملف مرشح",
+            "إعدادات الأمان",
         ))
 
     def test_52_authorized_owner_callback_runs_once(self):
@@ -298,7 +299,7 @@ class RbacTests(unittest.TestCase):
             rbac.VIEW_CANDIDATE_PROFILE, rbac.CHANGE_CANDIDATE_STATUS,
             rbac.PREVIEW_CV, rbac.DOWNLOAD_CV, rbac.UPLOAD_CV,
             rbac.PULL_GMAIL, rbac.VIEW_EMAIL_LOGS, rbac.EXPORT_EXCEL,
-            rbac.REFRESH_DATA,
+            rbac.REFRESH_DATA, rbac.VIEW_SECURITY_SETTINGS,
         })
         self.assertEqual(rbac.ROLE_PERMISSIONS["recruiter"], expected)
 

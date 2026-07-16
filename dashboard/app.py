@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html as _html
 import importlib.util
+import os
 import sys
 import time
 from pathlib import Path
@@ -15,6 +16,9 @@ from pathlib import Path
 # هذا يمنع تعارض الاسم مع أي حزمة خارجية قد تسجّل module باسم "config".
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _SRC_DIR = (_PROJECT_ROOT / "src").resolve()
+# Tell the shared settings module to load only the Dashboard allow-list. In
+# particular, the Streamlit process must never import the worker credential.
+os.environ["HIRELENS_PROCESS_ROLE"] = "dashboard"
 _SRC_DIR_TEXT = str(_SRC_DIR)
 if _SRC_DIR_TEXT in sys.path:
     sys.path.remove(_SRC_DIR_TEXT)
@@ -56,7 +60,8 @@ import job_validation  # noqa: E402
 import rbac  # noqa: E402
 import runtime_security  # noqa: E402
 import safe_log  # noqa: E402
-import storage  # noqa: E402
+import tenant_context  # noqa: E402
+import user_storage  # noqa: E402
 
 st.set_page_config(page_title="HireLens — منصة قرارات التوظيف", page_icon="H", layout="wide")
 
@@ -75,10 +80,13 @@ _USER_SCOPED_KEYS = {
     "job_detail_filters", "cand_filters", "pull_summary", "job_added_msg",
     "job_update_flash", "reset_job_status_widget", "rematch_msg",
     "mu_result", "mu_status", "mu_error", "jd_page_no", "cand_page_no",
+    "sidebar_organization_switch",
 }
 _USER_SCOPED_PREFIXES = (
     "xlsx_", "dl_", "preview_", "allpages_", "resume_sel_", "rawtxt_",
     "edit_job_", "jobstatus_", "st_", "mklink_", "show_", "more_",
+    "add_job_", "tenant_",
+    "auth_widget_",
 )
 
 
@@ -95,7 +103,9 @@ def _sync_user_scope() -> None:
     provider = str(st.session_state.get("auth_session_provider") or "")
     principal = (st.session_state.get("auth_user_id")
                  or st.session_state.get("auth_email") or "")
-    scope = f"{provider}:{principal}"
+    organization_id = str(st.session_state.get("active_organization_id") or "")
+    organization_role = str(st.session_state.get("organization_role") or "")
+    scope = f"{provider}:{principal}:{organization_id}:{organization_role}"
     if st.session_state.get("_rbac_user_scope") != scope:
         _clear_user_scoped_state()
         st.session_state["_rbac_user_scope"] = scope
@@ -130,13 +140,121 @@ else:  # احتياط إن حُذف ملف الستايل
       th, td {text-align: right !important;}
     </style>""", unsafe_allow_html=True)
 
-# ---------- Guard موحّد: موقع عام قبل الدخول · داشبورد بعده ----------
+# ---------- بوابات الهوية → MFA → المؤسسة → RBAC ----------
+def _logout_from_gate(key: str) -> None:
+    if st.button("تسجيل الخروج", key=key):
+        tenant_context.clear_tenant_context(st.session_state)
+        _clear_user_scoped_state()
+        auth_client.sign_out(st.session_state)
+        st.rerun()
+
+
+def _auth_widget_key(name: str) -> str:
+    user_id = str(st.session_state.get("auth_user_id") or "anonymous")
+    return f"auth_widget_{user_id}_{name}"
+
+
+def _render_mfa_gate() -> None:
+    """TOTP enrollment/challenge screen; no Dashboard data is loaded here."""
+    st.title("التحقق بخطوتين")
+    status = str(st.session_state.get("mfa_status") or "mfa_error")
+    if status == "mfa_error":
+        st.error("تعذر التحقق من إعداد المصادقة متعددة العوامل. حاول تسجيل الدخول مجددًا.")
+        _logout_from_gate("mfa_error_logout")
+        return
+
+    if status in {"enrollment_required", "enrollment_pending"}:
+        st.info("لحماية بيانات المؤسسات، يجب ربط تطبيق مصادقة قبل فتح لوحة التحكم.")
+        if not st.session_state.get("pending_factor_id"):
+            if st.button("بدء إعداد تطبيق المصادقة", type="primary"):
+                result = auth_client.enroll_totp(st.session_state)
+                if result.get("ok"):
+                    st.rerun()
+                st.error("تعذر بدء إعداد المصادقة. حاول مرة أخرى.")
+        else:
+            qr_code = st.session_state.get("pending_totp_qr")
+            if qr_code:
+                st.image(qr_code, width=260)
+            st.caption("امسح الرمز في تطبيق المصادقة، ثم أدخل الرمز المكوّن من 6 أرقام.")
+            with st.form("mfa_enrollment_verify"):
+                code = st.text_input(
+                    "رمز التحقق", max_chars=6, type="password",
+                    key=_auth_widget_key("enrollment_code"))
+                submitted = st.form_submit_button("تأكيد وربط الجهاز", type="primary")
+            if submitted:
+                challenge = auth_client.challenge_totp(
+                    st.session_state, st.session_state.get("pending_factor_id"))
+                result = (auth_client.verify_totp(st.session_state, code)
+                          if challenge.get("ok") else challenge)
+                if result.get("ok"):
+                    st.success("تم تفعيل المصادقة متعددة العوامل.")
+                    st.rerun()
+                st.error("تعذر التحقق من الرمز. تأكد من الرمز وحاول مجددًا.")
+            if st.button("إلغاء الإعداد", key="cancel_mfa_enrollment"):
+                auth_client.cancel_totp_enrollment(st.session_state)
+                st.rerun()
+    else:
+        factors_result = auth_client.list_mfa_factors(st.session_state)
+        if not factors_result.get("ok"):
+            st.error("تعذر التحقق من أجهزة المصادقة. سجّل الدخول مجددًا.")
+            _logout_from_gate("mfa_factor_list_error_logout")
+            return
+        factors = [factor for factor in factors_result.get("factors", [])
+                   if factor.get("status") == "verified"]
+        if not factors:
+            st.session_state["mfa_status"] = "enrollment_required"
+            st.rerun()
+        labels = {
+            factor["id"]: (factor.get("friendly_name") or "تطبيق المصادقة")
+            for factor in factors
+        }
+        factor_id = st.selectbox(
+            "جهاز المصادقة", list(labels), format_func=lambda value: labels[value],
+            key=_auth_widget_key("login_factor"))
+        with st.form("mfa_login_verify"):
+            code = st.text_input(
+                "رمز التحقق", max_chars=6, type="password",
+                key=_auth_widget_key("login_code"))
+            submitted = st.form_submit_button("تحقق", type="primary")
+        if submitted:
+            challenge = auth_client.challenge_totp(st.session_state, factor_id)
+            result = (auth_client.verify_totp(st.session_state, code)
+                      if challenge.get("ok") else challenge)
+            if result.get("ok"):
+                st.rerun()
+            st.error("رمز التحقق غير صحيح أو انتهت صلاحيته.")
+    _logout_from_gate("mfa_gate_logout")
+
+
+def _clear_tenant_transients(_state) -> None:
+    _clear_user_scoped_state()
+
+
+def _render_tenant_selector(user_client) -> None:
+    st.title("اختر المؤسسة")
+    st.caption("ستُعرض بيانات المؤسسة المختارة فقط، ويمكن تغييرها لاحقًا من القائمة الجانبية.")
+    organizations = st.session_state.get("available_organizations") or []
+    by_id = {item["organization_id"]: item for item in organizations}
+    selected = st.selectbox(
+        "المؤسسة", list(by_id),
+        format_func=lambda value: by_id[value]["organization_name"],
+    )
+    if st.button("متابعة", type="primary"):
+        result = tenant_context.select_organization(
+            st.session_state, user_client, selected,
+            transient_clearer=_clear_tenant_transients)
+        if result.get("ok"):
+            st.rerun()
+        st.error("تعذر اختيار المؤسسة أو لم تعد العضوية فعالة.")
+    _logout_from_gate("tenant_selector_logout")
+
+
 auth_gate = auth_client.restore_session(st.session_state)
-if not auth_gate.get("ok") or not auth_client.is_authenticated(st.session_state):
+if not auth_client.is_authenticated(st.session_state):
+    tenant_context.clear_tenant_context(
+        st.session_state, transient_clearer=_clear_tenant_transients)
+    _clear_user_scoped_state()
     import public_site  # noqa: E402
-    # Streamlit 1.58: إن خلا أول تشغيل للجلسة من أي عنصر sidebar فلن يُركَّب أبدًا
-    # بعد الدخول. لا تستخدم st.empty() هنا — placeholder فارغ يُشذَّب أحيانًا ويسقط
-    # التركيب؛ عنصر markdown حقيقي (غير مرئي) يضمنه، وCSS الموقع العام يخفي الـ sidebar.
     with st.sidebar:
         st.markdown('<span style="display:none">.</span>', unsafe_allow_html=True)
     if auth_gate.get("status") in {"inactive", "profile_missing", "profile_error"}:
@@ -144,24 +262,75 @@ if not auth_gate.get("ok") or not auth_client.is_authenticated(st.session_state)
     elif auth_gate.get("status") == "session_expired":
         st.warning("انتهت جلسة تسجيل الدخول. سجّل الدخول مجددًا.")
     public_site.render_public_site()
-    st.stop()   # لا يُعرض أي محتوى داشبورد ولا sidebar قبل تسجيل الدخول
+    st.stop()
 
-_CURRENT_ROLE = rbac.effective_role(
+if not auth_gate.get("ok") or not auth_client.mfa_access_allowed(st.session_state):
+    _render_mfa_gate()
+    st.stop()
+
+try:
+    _tenant_user_client = user_storage.create_user_client(st.session_state)
+except user_storage.UserStorageError:
+    st.error("تعذر إنشاء جلسة بيانات آمنة. سجّل الخروج ثم حاول مجددًا.")
+    _logout_from_gate("tenant_client_logout")
+    st.stop()
+
+_tenant_gate = tenant_context.restore_tenant_context(
+    st.session_state, _tenant_user_client,
+    transient_clearer=_clear_tenant_transients)
+if not _tenant_gate.get("ok"):
+    if _tenant_gate.get("status") == "selection_required":
+        _render_tenant_selector(_tenant_user_client)
+    elif _tenant_gate.get("status") == "no_memberships":
+        st.title("قبول دعوة مؤسسة")
+        st.info("لا توجد عضوية فعالة. أدخل رمز الدعوة الذي وصلك من مسؤول المؤسسة.")
+        with st.form(_auth_widget_key("accept_invitation_form"), clear_on_submit=True):
+            invitation_token = st.text_input(
+                "رمز الدعوة", type="password",
+                key=_auth_widget_key("accept_invitation_token"))
+            accept_submitted = st.form_submit_button("قبول الدعوة", type="primary")
+        if accept_submitted:
+            accepted = user_storage.accept_invitation_from_state(
+                st.session_state, invitation_token)
+            if accepted.get("ok"):
+                st.success("تم قبول الدعوة.")
+                st.rerun()
+            st.error("الدعوة غير صالحة أو منتهية أو لا تطابق هذا الحساب.")
+        _logout_from_gate("invitation_gate_logout")
+    else:
+        st.error("لا توجد عضوية مؤسسة فعالة لهذا الحساب أو تعذر التحقق منها.")
+        _logout_from_gate("tenant_context_logout")
+    st.stop()
+
+_CURRENT_ROLE = rbac.effective_tenant_role(
     authenticated=auth_client.is_authenticated(st.session_state),
     provider=st.session_state.get("auth_session_provider"),
-    role=st.session_state.get("auth_role"),
     profile_status=st.session_state.get("auth_profile_status"),
     is_active=st.session_state.get("auth_is_active"),
+    auth_aal=st.session_state.get("auth_aal"),
+    mfa_verified=st.session_state.get("mfa_verified"),
+    app_env=config.APP_ENV,
+    tenant_status=st.session_state.get("tenant_context_status"),
+    organization_role=st.session_state.get("organization_role"),
 )
 if _CURRENT_ROLE is None:
     st.error(rbac.PROFILE_PERMISSIONS_UNAVAILABLE_MESSAGE)
     if st.button("تسجيل الخروج", key="rbac_profile_logout"):
+        tenant_context.clear_tenant_context(st.session_state)
         _clear_user_scoped_state()
         auth_client.sign_out(st.session_state)
         st.rerun()
     st.stop()
 
 _sync_user_scope()
+
+# One JWT-bound repository for this Streamlit rerun only. It is neither global
+# across users nor cached across reruns, and the tenant context was freshly
+# revalidated immediately above.
+_TENANT_REPOSITORY = user_storage.UserStorage(
+    _tenant_user_client,
+    tenant_context.require_tenant_context(st.session_state),
+)
 
 
 def _can(permission: str) -> bool:
@@ -213,17 +382,6 @@ def _clear_state_disallowed_for_role() -> None:
 
 
 _clear_state_disallowed_for_role()
-
-# فحص عميل الخادم بعد بوابة الهوية فقط؛ لا يُستخدم service-role لتسجيل الدخول.
-try:
-    config.check_required("SUPABASE_URL", "SUPABASE_SERVICE_KEY")
-except RuntimeError:
-    st.error("⚙️ إعداد اتصال قاعدة البيانات الخادمي غير مكتمل.")
-    if st.button("تسجيل الخروج", key="backend_config_logout"):
-        _clear_user_scoped_state()
-        auth_client.sign_out(st.session_state)
-        st.rerun()
-    st.stop()
 
 # تثبيت Sidebar الداشبورد فقط بعد تسجيل الدخول. نبقيها داخل flex flow الخاص
 # بـStreamlit كي يظل عرضها (القابل للتغيير) محجوزًا ولا يدخل المحتوى الرئيسي تحتها.
@@ -369,17 +527,15 @@ def score_bar(score: float, hard_failed: bool = False) -> str:
 MAX_INLINE_PDF_MB = 12
 
 
-@st.cache_data(ttl=600, show_spinner=False)
 def _fetch_resume_bytes(path: str) -> bytes:
-    """يُنزّل بايتات السيرة من التخزين الخاص (مُخزّن مؤقتًا 10 دقائق لتفادي التكرار)."""
-    return storage.download_file(path)
+    """Downloads an authorized object through the current user's JWT and RLS."""
+    return _db().download_file(path)
 
 
 # أقصى عدد صفحات تُعرض كصور في المعاينة
 MAX_PREVIEW_PAGES = 10
 
 
-@st.cache_data(ttl=600, show_spinner=False)
 def _pdf_page_pngs(path: str, max_pages: int = MAX_PREVIEW_PAGES) -> tuple[list[bytes], int]:
     """يحوّل صفحات PDF إلى صور PNG — يرجع (الصور, إجمالي الصفحات).
 
@@ -488,9 +644,19 @@ def empty_state(icon: str, title: str, sub: str = ""):
                 unsafe_allow_html=True)
 
 
-@st.cache_resource
 def _db():
-    return storage.db()
+    # Per-rerun only; never stored in session_state or a Streamlit cache.
+    return _TENANT_REPOSITORY
+
+
+def _tenant_widget_key(name: str) -> str:
+    """Namespace widget state so values can never follow a tenant switch."""
+    organization_id = str(
+        st.session_state.get("active_organization_id") or "no-tenant")
+    safe_name = "".join(
+        character if character.isalnum() or character in "_-" else "_"
+        for character in str(name or "widget"))
+    return f"tenant_{organization_id}_{safe_name}"
 
 
 # =====================================================================
@@ -510,10 +676,12 @@ def _timed_call(label: str, fn):
 _EMAIL_LOG_COLS = "id, sender_email, subject, processing_status, failure_reason, received_at, created_at"
 _CANDIDATE_LIST_COLS = ("id, full_name, email, phone, specialization, city, "
                         "years_of_experience, current_status, skills, software_skills, first_seen_at")
-_RESUME_LIST_COLS = "id, candidate_id, file_name, file_type, file_url, received_date, is_latest"
+_RESUME_LIST_COLS = (
+    "id, candidate_id, file_name, file_type, file_url, preview_paths, "
+    "received_date, is_latest"
+)
 
 
-@st.cache_data(ttl=60, show_spinner=False)
 def fetch_overview_data() -> dict:
     """بيانات صفحة النظرة العامة في 3 استعلامات (كانت 7): العدادات + إحصائيات المجالات."""
     db = _db()
@@ -535,13 +703,11 @@ def fetch_overview_data() -> dict:
     }
 
 
-@st.cache_data(ttl=30, show_spinner=False)
 def fetch_recent_emails(limit: int = 10) -> list[dict]:
     return _db().table("email_logs").select(_EMAIL_LOG_COLS).order(
         "created_at", desc=True).limit(limit).execute().data
 
 
-@st.cache_data(ttl=60, show_spinner=False)
 def fetch_jobs(status: str | None = None) -> list[dict]:
     # جدول الوظائف صغير ونموذج التعديل يحتاج كل الأعمدة — select("*") مقصود هنا.
     q = _db().table("jobs").select("*")
@@ -550,7 +716,6 @@ def fetch_jobs(status: str | None = None) -> list[dict]:
     return q.order("created_at", desc=True).execute().data
 
 
-@st.cache_data(ttl=60, show_spinner=False)
 def fetch_job_match_counts() -> dict:
     """استعلام واحد بدل استعلامي count لكل وظيفة: {job_id: (total, strong)}."""
     rows = _db().table("candidate_job_matches").select("job_id, total_score").execute().data
@@ -564,12 +729,10 @@ def fetch_job_match_counts() -> dict:
     return {k: tuple(v) for k, v in counts.items()}
 
 
-@st.cache_data(ttl=60, show_spinner=False)
 def fetch_job_requirements_cached(job_id: str) -> list[dict]:
     return _db().table("job_requirements").select("*").eq("job_id", job_id).execute().data
 
 
-@st.cache_data(ttl=60, show_spinner=False)
 def fetch_job_matches(job_id: str) -> list[dict]:
     """مطابقات وظيفة للعرض فقط — أعمدة خفيفة. تقرير Excel له مساره الكامل عند الطلب."""
     return _db().table("candidate_job_matches").select(
@@ -586,61 +749,56 @@ def fetch_job_matches_full(job_id: str) -> list[dict]:
         "*, candidates(*)").eq("job_id", job_id).order("total_score", desc=True).execute().data
 
 
-@st.cache_data(ttl=60, show_spinner=False)
 def fetch_candidates_all() -> list[dict]:
     return _db().table("candidates").select(_CANDIDATE_LIST_COLS).order(
         "first_seen_at", desc=True).execute().data
 
 
-@st.cache_data(ttl=60, show_spinner=False)
 def fetch_latest_resumes() -> list[dict]:
     """أحدث سيرة مرتبطة بكل مرشح لعرضها مباشرة في قائمة المرشحين."""
+    if _CURRENT_ROLE == rbac.VIEWER:
+        return _db().list_resume_previews(latest_only=True)
     return _db().table("resumes").select(
         "id,candidate_id,file_name,file_type,received_date,is_latest"
     ).eq("is_latest", True).order("received_date", desc=True).execute().data
 
 
-@st.cache_data(ttl=60, show_spinner=False)
 def fetch_candidate(cid: str) -> dict | None:
     rows = _db().table("candidates").select("*").eq("id", cid).execute().data
     return rows[0] if rows else None
 
 
-@st.cache_data(ttl=60, show_spinner=False)
 def fetch_candidate_matches(cid: str) -> list[dict]:
     return _db().table("candidate_job_matches").select(
         "id, total_score, hard_filter_failed, explanation_ar, score_breakdown, jobs(job_title)"
     ).eq("candidate_id", cid).order("total_score", desc=True).execute().data
 
 
-@st.cache_data(ttl=60, show_spinner=False)
 def fetch_candidate_resumes(cid: str) -> list[dict]:
     # بلا raw_text (حتى 100KB لكل سيرة) — يُجلب كسولًا عبر fetch_resume_raw_text عند الحاجة.
+    if _CURRENT_ROLE == rbac.VIEWER:
+        return _db().list_resume_previews(candidate_id=cid)
     return _db().table("resumes").select(_RESUME_LIST_COLS).eq("candidate_id", cid).order(
         "received_date", desc=True).execute().data
 
 
-@st.cache_data(ttl=300, max_entries=32, show_spinner=False)
 def fetch_resume_raw_text(resume_id: str) -> str:
     """النص المستخرج لسيرة واحدة — فقط عند معاينة DOCX (لا يُجلب مع القوائم)."""
     rows = _db().table("resumes").select("raw_text").eq("id", resume_id).limit(1).execute().data
     return (rows[0].get("raw_text") or "") if rows else ""
 
 
-@st.cache_data(ttl=60, show_spinner=False)
 def fetch_candidate_history(cid: str) -> list[dict]:
     return _db().table("candidate_status_history").select(
         "changed_at, old_status, new_status").eq(
         "candidate_id", cid).order("changed_at", desc=True).execute().data
 
 
-@st.cache_data(ttl=30, show_spinner=False)
 def fetch_email_logs(limit: int = 50) -> list[dict]:
     return _db().table("email_logs").select(_EMAIL_LOG_COLS).order(
         "created_at", desc=True).limit(limit).execute().data
 
 
-@st.cache_data(ttl=30, show_spinner=False)
 def fetch_failed_steps(email_log_ids: tuple[str, ...]) -> dict:
     """استعلام واحد لكل خطوات الرسائل الفاشلة بدل استعلام لكل رسالة: {id: [steps]}."""
     if not email_log_ids:
@@ -663,9 +821,11 @@ DATA_FETCHERS = [
 
 
 def invalidate_data_caches() -> None:
-    """يمسح كاش البيانات فقط (لا يلمس كاش ملفات PDF) — يُستدعى بعد أي كتابة."""
+    """Clear only cache-aware helpers; tenant data functions are intentionally uncached."""
     for fn in DATA_FETCHERS:
-        fn.clear()
+        clear = getattr(fn, "clear", None)
+        if callable(clear):
+            clear()
 
 
 def tier_icon(score: float, hard_failed: bool = False) -> str:
@@ -792,40 +952,12 @@ def page_overview():
         return
     page_head("نظرة عامة", "تابع أداء التوظيف ومؤشرات الفلترة الذكية")
 
-    # ---- سحب السير من الإيميل الآن (دورة pipeline واحدة) ----
+    # Gmail ingestion is a trusted worker boundary. The Dashboard never imports
+    # or invokes the service-role pipeline directly.
     if _can(rbac.PULL_GMAIL):
-        s = st.session_state.pop("pull_summary", None)
-        if s:
-            skipped = s["skipped_not_cv"] + s["duplicates"] + s["already"]
-            st.success(f"اكتمل السحب: فُحص {s['messages_checked']} إيميل · اكتُشف {s['possible_cvs']} سيرة محتملة · "
-                       f"حُفظ {s['saved']} مرشح · أُنشئت/حُدّثت {s['matches']} مطابقة · "
-                       f"تُجوهل {skipped} · فشل {s['failed']} — في {s['elapsed_sec']} ثانية")
-        pull_col, _ = st.columns([1.4, 2.6])
-        if pull_col.button("سحب السير من Gmail", width="stretch", key="pull_now"):
-            if not guard_action(rbac.PULL_GMAIL):
-                return
-            # Permission is checked before importing/acquiring the ingestion lock.
-            from ingestion_lock import ingestion_lock
-            pull_ok = False
-            # القرار من محاولة acquire نفسها (لا فحص is_running منفصل — تفادي race).
-            # القفل مشترك مع watcher وpipeline اليدوي، ويُحرَّر في finally مهما حدث.
-            with ingestion_lock() as acquired:
-                if not acquired:
-                    st.warning("توجد عملية سحب تعمل حاليًا. انتظر حتى تنتهي ثم حاول مجددًا.")
-                else:
-                    with st.status("جاري سحب السير من Gmail ومعالجتها...", expanded=False) as sbox:
-                        try:
-                            import pipeline
-                            st.session_state["pull_summary"] = pipeline.run_once()
-                            sbox.update(label="اكتمل السحب", state="complete")
-                            pull_ok = True
-                        except Exception as e:
-                            sbox.update(label="فشل السحب", state="error")
-                            st.error(f"تعذّر السحب [{safe_log.safe_error(e)}] — راجع سجل النظام.\n\n"
-                                     "يمكنك التشغيل يدويًا من الترمنال: python src/pipeline.py")
-            if pull_ok:  # بعد تحرير القفل — مسح الكاش وrerun عند النجاح فقط
-                invalidate_data_caches()
-                st.rerun()  # لتحديث الإحصائيات والجدول بالأرقام الجديدة
+        st.caption("سحب Gmail يعمل عبر Worker معزول للمؤسسة؛ التشغيل المباشر من الداشبورد معطّل أمنيًا.")
+        st.button("سحب السير من Gmail", disabled=True, key="pull_now", width="stretch",
+                  help="استخدم Worker المؤسسة بعد تهيئة secret_reference ومراجعة خطة OAuth.")
     else:
         st.session_state.pop("pull_summary", None)
 
@@ -1034,9 +1166,10 @@ def _clear_job_excel(job_id: str) -> None:
 def _render_add_job_form(db) -> None:
     if not _can(rbac.CREATE_JOB):
         return
+    form_scope = _tenant_widget_key("add_job")
     with st.expander("إضافة وظيفة جديدة", expanded=False):
-        with st.form("add_job"):
-            fields = _render_job_form_fields("add_job")
+        with st.form(f"{form_scope}_form"):
+            fields = _render_job_form_fields(form_scope)
             title = fields["job_title"]
             spec = fields["required_specialization"]
             location = fields["location"]
@@ -1070,16 +1203,11 @@ def _render_add_job_form(db) -> None:
                     "salary_min": sal_min or None, "salary_max": sal_max or None,
                     "status": status_new,
                 }
-                # حقول اختيارية تُحفظ فقط إذا كانت أعمدتها مُهيأة في قاعدة البيانات.
                 extra = {}
                 if max_years is not None:
                     extra["maximum_years_experience"] = max_years
                 if description.strip():
                     extra["description"] = description.strip()
-                try:
-                    job = db.table("jobs").insert({**base, **extra}).execute().data[0]
-                except Exception:
-                    job = db.table("jobs").insert(base).execute().data[0]
                 reqs = []
                 for requirement_type, text in [
                         ("required_skill", req_skills),
@@ -1090,22 +1218,29 @@ def _render_add_job_form(db) -> None:
                             item.strip() for item in (text or "").replace("\n", ",").split(",")
                             if item.strip()]:
                         reqs.append({
-                            "job_id": job["id"], "type": requirement_type,
+                            "type": requirement_type,
                             "value": value})
                 for pair in [
                         item.strip() for item in (langs or "").replace("\n", ",").split(",")
                         if item.strip()]:
                     lang, _, level = pair.partition(":")
                     reqs.append({
-                        "job_id": job["id"], "type": "language",
+                        "type": "language",
                         "value": lang.strip(),
                         "level": (level or "intermediate").strip(),
                     })
-                if reqs:
-                    db.table("job_requirements").insert(reqs).execute()
+                created = db.create_job_with_requirements(
+                    {**base, **extra}, reqs)
+                if not created.get("ok"):
+                    if created.get("status") == "outcome_unknown":
+                        st.error("تعذر تأكيد نتيجة إنشاء الوظيفة. حدّث قائمة الوظائف قبل إعادة المحاولة.")
+                    else:
+                        st.error("تعذر إنشاء الوظيفة؛ تحقق من القيم وحاول مجددًا.")
+                    return
+                job = created["job"]
                 rm = {"status": "not_authorized"}
                 if guard_action(rbac.REMATCH_CANDIDATES):
-                    rm = storage.rematch_existing_candidates_for_job(job["id"])
+                    rm = db.rematch_existing_candidates_for_job(job["id"])
                 matched_note = (
                     f" — وتمت مطابقة {rm['matched']} مرشح حالي معها "
                     f"({rm['strong']} ترشيح قوي)"
@@ -1293,7 +1428,7 @@ def page_job_details():
                 if new_js != job_status and not editing:
                     if not guard_action(rbac.CHANGE_JOB_STATUS):
                         return
-                    status_result = storage.update_job(job_id, {"status": new_js})
+                    status_result = _db().update_job(job_id, {"status": new_js})
                     if status_result.get("ok"):
                         _clear_job_excel(job_id)
                         message = "تم تحديث حالة الوظيفة."
@@ -1331,7 +1466,7 @@ def page_job_details():
                 if st.button("إعادة فتح الوظيفة", key=f"reopen_{job_id}", width="stretch"):
                     if not guard_action(rbac.CHANGE_JOB_STATUS):
                         return
-                    reopen_result = storage.update_job(job_id, {"status": "open"})
+                    reopen_result = _db().update_job(job_id, {"status": "open"})
                     if reopen_result.get("ok"):
                         st.session_state["reset_job_status_widget"] = job_id
                         _clear_job_excel(job_id)
@@ -1347,7 +1482,7 @@ def page_job_details():
                         return
                     try:
                         with st.spinner("جاري مطابقة المرشحين الحاليين..."):
-                            rm = storage.rematch_existing_candidates_for_job(job_id)
+                            rm = _db().rematch_existing_candidates_for_job(job_id)
                     except Exception:
                         st.warning("تعذرت إعادة المطابقة [JOB_REMATCH_ERROR]. يمكنك المحاولة لاحقًا.")
                     else:
@@ -1408,7 +1543,7 @@ def page_job_details():
                         new_job = {**job, **normalized["job"]}
                         needs_rematch = job_validation.job_update_requires_rematch(
                             job, new_job, reqs, normalized["requirements"])
-                        update_result = storage.update_job_with_requirements(
+                        update_result = _db().update_job_with_requirements(
                             job_id,
                             job_changes,
                             normalized["requirements"] if requirements_changed else None,
@@ -1428,7 +1563,7 @@ def page_job_details():
                             if rematch_requested and needs_rematch:
                                 try:
                                     with st.spinner("جاري إعادة مطابقة المرشحين الحاليين..."):
-                                        rematch_result = storage.rematch_existing_candidates_for_job(job_id)
+                                        rematch_result = _db().rematch_existing_candidates_for_job(job_id)
                                 except Exception:
                                     messages.append((
                                         "warning",
@@ -1512,18 +1647,22 @@ def page_job_details():
     # الفلاتر داخل form: لا rerun إلا عند "تطبيق الفلاتر" — والفلترة محلية بلا استعلام جديد
     st.markdown('<div class="tf-gap-lg"></div>', unsafe_allow_html=True)
     applied = st.session_state.get("job_detail_filters", {})
-    with st.container(border=True, key="filter_job_results"):
-        with st.form("job_detail_filter_form", border=False):
+    filter_scope = _tenant_widget_key("job_detail_filter")
+    with st.container(border=True, key=f"{filter_scope}_card"):
+        with st.form(f"{filter_scope}_form", border=False):
             st.markdown('<div class="tf-form-card-title">تصفية النتائج</div>',
                         unsafe_allow_html=True)
             c1, c2, c3 = st.columns(3, gap="large")
             min_score = c1.number_input(
                 "الحد الأدنى لنسبة التوافق",
                 min_value=0, max_value=100, value=int(applied.get("min_score", 0)),
-                step=1, format="%d")
+                step=1, format="%d", key=f"{filter_scope}_min_score")
             status_filter = c2.multiselect("حالة المرشح", list(STATUS_AR.values()),
-                                           default=applied.get("status", []))
-            city_filter = c3.text_input("المدينة تحتوي", value=applied.get("city", ""))
+                                           default=applied.get("status", []),
+                                           key=f"{filter_scope}_status")
+            city_filter = c3.text_input(
+                "المدينة تحتوي", value=applied.get("city", ""),
+                key=f"{filter_scope}_city")
             b1, b2, _b3 = st.columns([1, 1, 2])
             if b1.form_submit_button("تطبيق الفلاتر", type="primary", width="stretch"):
                 st.session_state["job_detail_filters"] = {
@@ -1553,14 +1692,16 @@ def page_job_details():
     st.markdown('<div class="tf-gap-lg"></div>', unsafe_allow_html=True)
     pg_col1, pg_col2, pg_col3 = st.columns([1, 1, 2])
     page_size = pg_col1.selectbox("عدد النتائج بالصفحة", [20, 50, 100], index=0,
-                                  key="jd_page_size")
+                                  key=_tenant_widget_key("jd_page_size"))
     n_pages = max(1, (len(filtered) + page_size - 1) // page_size)
     page_no = int(st.session_state.get("jd_page_no", 1))
     page_no = min(max(1, page_no), n_pages)
-    if pg_col2.button("◀ السابق", disabled=page_no <= 1, key="jd_prev", width="stretch"):
+    if pg_col2.button("◀ السابق", disabled=page_no <= 1,
+                      key=_tenant_widget_key("jd_prev"), width="stretch"):
         st.session_state["jd_page_no"] = page_no - 1
         st.rerun()
-    if pg_col3.button("التالي ▶", disabled=page_no >= n_pages, key="jd_next"):
+    if pg_col3.button("التالي ▶", disabled=page_no >= n_pages,
+                      key=_tenant_widget_key("jd_next")):
         st.session_state["jd_page_no"] = page_no + 1
         st.rerun()
     start = (page_no - 1) * page_size
@@ -1623,27 +1764,34 @@ def page_candidates():
     # الفلاتر داخل form: لا rerun أثناء الكتابة — التطبيق عند الضغط فقط، والفلترة محلية
     applied = st.session_state.get("cand_filters", {})
     spec_options = sorted({r.get("specialization") for r in rows if r.get("specialization")})
-    with st.container(border=True, key="filter_results"):
-        with st.form("cand_filter_form", border=False):
+    filter_scope = _tenant_widget_key("candidate_filter")
+    with st.container(border=True, key=f"{filter_scope}_card"):
+        with st.form(f"{filter_scope}_form", border=False):
             st.markdown('<div class="tf-form-card-title">تصفية النتائج</div>',
                         unsafe_allow_html=True)
             c1, c2, c3 = st.columns(3, gap="large")
             q = c1.text_input("بحث", value=applied.get("q", ""),
-                              placeholder="الاسم أو البريد أو الجوال")
-            spec = c2.multiselect("التخصص", spec_options, default=applied.get("spec", []))
+                              placeholder="الاسم أو البريد أو الجوال",
+                              key=f"{filter_scope}_query")
+            spec = c2.multiselect(
+                "التخصص", spec_options, default=applied.get("spec", []),
+                key=f"{filter_scope}_specialization")
             city = c3.text_input("المدينة", value=applied.get("city", ""),
-                                 placeholder="اكتب اسم المدينة")
+                                 placeholder="اكتب اسم المدينة",
+                                 key=f"{filter_scope}_city")
             c1, c2, c3, c4 = st.columns(4, gap="large")
             status = c1.multiselect("الحالة", list(STATUS_AR.values()),
-                                    default=applied.get("status", []))
+                                    default=applied.get("status", []),
+                                    key=f"{filter_scope}_status")
             exp_min = c2.number_input(
                 "الحد الأدنى للخبرة",
                 min_value=0, max_value=40, value=int(applied.get("exp_min", 0)),
                 step=1, format="%d",
                 help="مثال: 5 يعني عرض المرشحين من 5 سنوات خبرة فأكثر.",
-                key="candidate_exp_min")
+                key=f"{filter_scope}_experience")
             skill_q = c3.text_input("مهارة تحتوي", value=applied.get("skill_q", ""),
-                                    placeholder="مثال: Excel")
+                                    placeholder="مثال: Excel",
+                                    key=f"{filter_scope}_skill")
             resume_filter = c4.selectbox(
                 "السيرة الذاتية", ["الكل", "مرفوعة", "غير مرفوعة"],
                 index=["الكل", "مرفوعة", "غير مرفوعة"].index(
@@ -1651,7 +1799,7 @@ def page_candidates():
                     if applied.get("resume_filter", "الكل") in ["الكل", "مرفوعة", "غير مرفوعة"]
                     else "الكل"
                 ),
-                key="candidate_resume_filter",
+                key=f"{filter_scope}_resume",
             )
             b1, b2, _b3 = st.columns([1, 1, 2])
             if b1.form_submit_button("تطبيق الفلاتر", type="primary", width="stretch"):
@@ -1702,14 +1850,16 @@ def page_candidates():
     # Pagination
     pg_col1, pg_col2, pg_col3 = st.columns([1, 1, 2])
     page_size = pg_col1.selectbox("عدد النتائج بالصفحة", [20, 50, 100], index=0,
-                                  key="cand_page_size")
+                                  key=_tenant_widget_key("cand_page_size"))
     n_pages = max(1, (len(filtered) + page_size - 1) // page_size)
     page_no = int(st.session_state.get("cand_page_no", 1))
     page_no = min(max(1, page_no), n_pages)
-    if pg_col2.button("◀ السابق", disabled=page_no <= 1, key="cand_prev", width="stretch"):
+    if pg_col2.button("◀ السابق", disabled=page_no <= 1,
+                      key=_tenant_widget_key("cand_prev"), width="stretch"):
         st.session_state["cand_page_no"] = page_no - 1
         st.rerun()
-    if pg_col3.button("التالي ▶", disabled=page_no >= n_pages, key="cand_next"):
+    if pg_col3.button("التالي ▶", disabled=page_no >= n_pages,
+                      key=_tenant_widget_key("cand_next")):
         st.session_state["cand_page_no"] = page_no + 1
         st.rerun()
     start = (page_no - 1) * page_size
@@ -1781,8 +1931,7 @@ def _render_resume_viewer(cid: str) -> None:
                                width="stretch")):
             if not guard_action(rbac.PREVIEW_CV):
                 return
-            _fetch_resume_bytes.clear()
-            _pdf_page_pngs.clear()
+            # Tenant file bytes are never globally cached; rerun fetches them anew.
             st.rerun()
         # الرابط الموقّع يُولَّد عند الطلب فقط (لا يُكاش ولا يُعرض كنص)
         if _can(rbac.DOWNLOAD_CV):
@@ -1798,7 +1947,7 @@ def _render_resume_viewer(cid: str) -> None:
                     st.session_state.pop(download_key, None)
                     return
                 try:
-                    url = storage.signed_url(res["file_url"])
+                    url = _db().signed_url(res["file_url"])
                 except Exception:
                     url = ""
                 if url:
@@ -1823,6 +1972,28 @@ def _render_resume_viewer(cid: str) -> None:
         else:
             if not guard_action(rbac.PREVIEW_CV):
                 st.session_state.pop(preview_key, None)
+                return
+            if _CURRENT_ROLE == rbac.VIEWER:
+                preview_paths = [str(path) for path in (res.get("preview_paths") or [])
+                                 if isinstance(path, str)]
+                if not preview_paths:
+                    st.warning("لم تُجهّز معاينة آمنة لهذه السيرة بعد. تواصل مع مسؤول التوظيف.")
+                    return
+                limit = (MAX_PREVIEW_PAGES if st.session_state.get(
+                    f"allpages_{res['id']}") else 3)
+                repository = _db()
+                for page_number, preview_path in enumerate(preview_paths[:limit], start=1):
+                    try:
+                        image_bytes = repository.download_file(preview_path, preview=True)
+                    except Exception:
+                        st.warning("تعذر تحميل صفحة المعاينة الآمنة.")
+                        return
+                    st.image(image_bytes, caption=f"صفحة {page_number}", width="stretch")
+                if len(preview_paths) > limit and st.button(
+                        f"عرض بقية الصفحات (حتى {MAX_PREVIEW_PAGES})",
+                        key=f"more_{res['id']}"):
+                    st.session_state[f"allpages_{res['id']}"] = True
+                    st.rerun()
                 return
             # أول 3 صفحات افتراضيًا؛ زر لعرض بقية الصفحات (حتى 10)
             max_pages = MAX_PREVIEW_PAGES if st.session_state.get(
@@ -1863,6 +2034,9 @@ def _render_resume_viewer(cid: str) -> None:
         if not guard_action(rbac.PREVIEW_CV):
             return
         st.info("المعاينة المباشرة متاحة حاليًا لملفات PDF فقط.")
+        if _CURRENT_ROLE == rbac.VIEWER:
+            st.warning("لم تُجهّز معاينة مشتقة آمنة لهذا الملف بعد.")
+            return
         # النص المستخرج يُجلب كسولًا لهذه السيرة فقط (لا يأتي مع قائمة السير)
         raw_text = _timed_call(
             "fetch_resume_raw_text",
@@ -1961,8 +2135,10 @@ def page_manual_upload():
     if not guard_page(rbac.UPLOAD_CV):
         return
     page_head("رفع السير الذاتية يدويًا", "ارفع ملف PDF أو DOCX وسيتم تحليله وحفظه تلقائيًا")
+    upload_scope = _tenant_widget_key("manual_upload")
     uploaded = st.file_uploader("اختر ملف السيرة الذاتية", type=["pdf", "docx"],
-                                help="الحد الأقصى للملف: 15MB — الصيغ: PDF / DOCX")
+                                help="الحد الأقصى للملف: 15MB — الصيغ: PDF / DOCX",
+                                key=f"{upload_scope}_file")
     if uploaded is None:
         st.session_state.pop("mu_result", None)
         empty_state("upload_file", "لم يتم اختيار ملف بعد", "الصيغ المدعومة: PDF · DOCX")
@@ -1971,7 +2147,8 @@ def page_manual_upload():
     st.markdown(f"<div class='tf-td-muted' style='margin:4px 0 10px'>{esc(uploaded.name)} — "
                 f"{uploaded.size // 1024} KB</div>", unsafe_allow_html=True)
 
-    if st.button("معالجة السيرة", type="primary"):
+    if st.button("معالجة السيرة", type="primary",
+                 key=f"{upload_scope}_process"):
         if not guard_action(rbac.UPLOAD_CV):
             return
         import manual_upload
@@ -1981,7 +2158,8 @@ def page_manual_upload():
             try:
                 result = manual_upload.process_uploaded_cv(
                     uploaded.name, uploaded.getvalue(),
-                    on_step=lambda msg: st.write("✅ " + msg))
+                    on_step=lambda msg: st.write("✅ " + msg),
+                    repository=_db())
                 if result["status"] == "duplicate":
                     sbox.update(label="سيرة مكررة", state="error")
                 else:
@@ -2036,7 +2214,7 @@ def page_manual_upload():
             else:
                 st.markdown("<div class='tf-td-muted'>لا توجد وظائف مفتوحة للمطابقة حاليًا.</div>",
                             unsafe_allow_html=True)
-        if st.button("فتح ملف المرشح", key="mu_open_profile"):
+        if st.button("فتح ملف المرشح", key=f"{upload_scope}_open_profile"):
             st.session_state["selected_candidate"] = res["candidate_id"]
             st.session_state["page"] = "ملف مرشح"
             st.rerun()
@@ -2046,15 +2224,20 @@ def page_logs():
     if not guard_page(rbac.VIEW_EMAIL_LOGS):
         return
     page_head("سجل الإيميلات", "سجل معالجة الرسائل الواردة وحالة كل منها")
+    logs_scope = _tenant_widget_key("email_logs")
     size_col, _sp = st.columns([1, 3])
-    limit = size_col.selectbox("عدد السجلات", [25, 50, 100], index=1, key="logs_limit")
+    limit = size_col.selectbox(
+        "عدد السجلات", [25, 50, 100], index=1,
+        key=f"{logs_scope}_limit")
     rows = _timed_call("fetch_email_logs", lambda: fetch_email_logs(limit))
     if not rows:
         st.info("لا سجلات بعد.")
         return
     import pandas as pd
     df = pd.DataFrame(rows)
-    status_f = st.multiselect("الحالة", df["processing_status"].unique().tolist())
+    status_f = st.multiselect(
+        "الحالة", df["processing_status"].unique().tolist(),
+        key=f"{logs_scope}_status")
     if status_f:
         df = df[df["processing_status"].isin(status_f)]
     show = df[["sender_email", "subject", "processing_status", "failure_reason", "received_at"]].copy()
@@ -2081,6 +2264,189 @@ def page_logs():
                     st.write(f"- {s['step']}: {s['status']} {err}")
 
 
+def page_security_settings():
+    if not guard_page(rbac.VIEW_SECURITY_SETTINGS):
+        return
+    page_head("إعدادات الأمان", "إدارة أجهزة المصادقة الخاصة بحسابك")
+    factors_result = auth_client.list_mfa_factors(st.session_state)
+    if not factors_result.get("ok"):
+        st.error("تعذر تحميل أجهزة المصادقة.")
+        return
+    factors = [factor for factor in factors_result.get("factors", [])
+               if factor.get("status") == "verified"]
+    st.subheader("أجهزة TOTP المسجلة")
+    if not factors:
+        st.warning("لا يوجد جهاز مصادقة مسجل.")
+    for index, factor in enumerate(factors, start=1):
+        label = factor.get("friendly_name") or f"جهاز المصادقة {index}"
+        st.write(f"- {label} — مفعّل")
+
+    if not st.session_state.get("pending_factor_id"):
+        if st.button("إضافة جهاز مصادقة"):
+            enrolled = auth_client.enroll_totp(
+                st.session_state, friendly_name="HireLens")
+            if enrolled.get("ok"):
+                st.rerun()
+            st.error("تعذر بدء إضافة الجهاز.")
+    else:
+        st.subheader("ربط جهاز جديد")
+        qr_code = st.session_state.get("pending_totp_qr")
+        if qr_code:
+            st.image(qr_code, width=240)
+        with st.form("security_add_totp"):
+            add_code = st.text_input(
+                "رمز التطبيق", max_chars=6, type="password",
+                key=_auth_widget_key("add_factor_code"))
+            add_submit = st.form_submit_button("تأكيد الجهاز", type="primary")
+        if add_submit:
+            challenged = auth_client.challenge_totp(
+                st.session_state, st.session_state.get("pending_factor_id"))
+            verified = (auth_client.verify_totp(st.session_state, add_code)
+                        if challenged.get("ok") else challenged)
+            if verified.get("ok"):
+                st.success("تمت إضافة الجهاز.")
+                st.rerun()
+            st.error("تعذر التحقق من الرمز.")
+        if st.button("إلغاء إضافة الجهاز", key="cancel_security_mfa"):
+            auth_client.cancel_totp_enrollment(st.session_state)
+            st.rerun()
+
+    if factors:
+        st.subheader("حذف جهاز")
+        factor_labels = {
+            factor["id"]: (factor.get("friendly_name") or f"جهاز {index + 1}")
+            for index, factor in enumerate(factors)
+        }
+        remove_id = st.selectbox(
+            "اختر الجهاز", list(factor_labels),
+            format_func=lambda value: factor_labels[value],
+            key=_auth_widget_key("remove_factor"))
+        confirmed = st.checkbox(
+            "أؤكد حذف جهاز المصادقة المحدد",
+            key=_auth_widget_key("remove_factor_confirm"))
+        if st.button("حذف الجهاز", disabled=not confirmed):
+            removed = auth_client.unenroll_totp(st.session_state, remove_id)
+            if removed.get("ok"):
+                st.success("تم حذف الجهاز.")
+                st.rerun()
+            elif removed.get("error_code") == "MFA_LAST_FACTOR_REQUIRED":
+                st.warning("لا يمكن حذف آخر جهاز مصادقة في بيئة الإنتاج.")
+            else:
+                st.error("تعذر حذف الجهاز.")
+    st.info("للاسترداد: تواصل مع مالك المؤسسة وفق إجراء التحقق من الهوية. "
+            "لا يخزن HireLens أكواد استرداد أو أسرار TOTP محليًا.")
+
+    st.subheader("الانضمام إلى مؤسسة أخرى")
+    st.caption("أدخل رمز دعوة صالحًا. ستُراجع العضوية من قاعدة البيانات قبل تبديل المؤسسة.")
+    invitation_scope = _tenant_widget_key("accept_additional_organization")
+    with st.form(invitation_scope, clear_on_submit=True):
+        invitation_token = st.text_input(
+            "رمز الدعوة", type="password",
+            key=f"{invitation_scope}_token")
+        join_submitted = st.form_submit_button("قبول الدعوة")
+    if join_submitted:
+        accepted = user_storage.accept_invitation_from_state(
+            st.session_state, invitation_token)
+        if accepted.get("ok"):
+            try:
+                switch_client = user_storage.create_user_client(st.session_state)
+                switched = tenant_context.select_organization(
+                    st.session_state, switch_client,
+                    accepted.get("organization_id"),
+                    transient_clearer=_clear_tenant_transients)
+            except user_storage.UserStorageError:
+                switched = {"ok": False}
+            if switched.get("ok"):
+                st.success("تم قبول الدعوة وتبديل المؤسسة.")
+                st.rerun()
+        st.error("الدعوة غير صالحة أو منتهية أو لا تطابق هذا الحساب.")
+
+
+def page_organization_management():
+    if not guard_page(rbac.MANAGE_MEMBERS):
+        return
+    page_head("إدارة المؤسسة", "الأعضاء والدعوات ضمن المؤسسة الحالية فقط")
+    management_scope = _tenant_widget_key("organization_management")
+    repository = _db()
+    try:
+        members = repository.list_members()
+    except user_storage.UserStorageError:
+        st.error("تعذر تحميل أعضاء المؤسسة.")
+        return
+    st.subheader("الأعضاء")
+    for member in members:
+        status = "فعّال" if member.get("is_active") else "موقوف"
+        role_label = rbac.role_label_ar(member.get("role")) or "دور غير صالح"
+        st.write(f"- عضو {safe_log.short_id(member.get('user_id'))} — {role_label} — {status}")
+
+    if members:
+        st.subheader("تعديل عضوية")
+        member_map = {str(member["user_id"]): member for member in members}
+        member_id = st.selectbox(
+            "العضو", list(member_map),
+            format_func=lambda value: f"عضو {safe_log.short_id(value)}",
+            key=f"{management_scope}_member")
+        current_member = member_map[member_id]
+        allowed_roles = [rbac.ADMIN, rbac.RECRUITER, rbac.VIEWER]
+        if _CURRENT_ROLE == rbac.OWNER:
+            allowed_roles.insert(0, rbac.OWNER)
+        selected_role = st.selectbox(
+            "الدور", allowed_roles,
+            index=(allowed_roles.index(current_member.get("role"))
+                   if current_member.get("role") in allowed_roles else 0),
+            format_func=lambda role: rbac.role_label_ar(role) or role,
+            key=f"{management_scope}_member_role_{member_id}")
+        member_active = st.checkbox(
+            "عضوية فعالة", value=bool(current_member.get("is_active")),
+            key=f"{management_scope}_member_active_{member_id}")
+        confirm_member_change = st.checkbox(
+            "أؤكد تعديل العضوية المحددة",
+            key=f"{management_scope}_member_confirm_{member_id}")
+        if st.button("حفظ العضوية", disabled=not confirm_member_change,
+                     key=f"{management_scope}_member_save_{member_id}"):
+            changed = repository.update_member(
+                member_id, role=selected_role, is_active=member_active)
+            if changed.get("ok"):
+                st.success("تم تحديث العضوية.")
+                st.rerun()
+            elif changed.get("error_code") == "LAST_ACTIVE_OWNER_REQUIRED":
+                st.warning("لا يمكن تعطيل أو تخفيض آخر مالك فعال.")
+            else:
+                st.error("تعذر تحديث العضوية. تحقق من الصلاحيات ووجود مالك فعال آخر.")
+
+    st.subheader("دعوة عضو")
+    invitation_delivery_ready = bool(config.INVITATION_EDGE_FUNCTION)
+    st.caption("ترسل الدعوة عبر Edge Function موثوقة، ولا يُحفظ رمز الدعوة الخام في قاعدة البيانات.")
+    with st.form(f"{management_scope}_invitation_form"):
+        invite_email = st.text_input(
+            "البريد الإلكتروني", key=f"{management_scope}_invite_email")
+        invite_role = st.selectbox(
+            "الدور", [rbac.ADMIN, rbac.RECRUITER, rbac.VIEWER],
+            format_func=lambda role: rbac.role_label_ar(role) or role,
+            key=f"{management_scope}_invite_role")
+        invite_submit = st.form_submit_button(
+            "إرسال الدعوة", disabled=not invitation_delivery_ready)
+    if invite_submit:
+        invitation = repository.create_invitation(invite_email, invite_role)
+        if invitation.get("ok"):
+            st.success("تم إرسال الدعوة.")
+            st.rerun()
+        st.error("تعذر إرسال الدعوة أو توجد دعوة معلقة لنفس البريد.")
+    elif not invitation_delivery_ready:
+        st.info("خدمة إرسال الدعوات غير مهيأة بعد؛ راجع دليل الترحيل قبل تفعيلها.")
+    try:
+        invitations = repository.list_invitations()
+    except user_storage.UserStorageError:
+        invitations = []
+    if invitations:
+        st.subheader("الدعوات")
+        for invitation in invitations:
+            state_label = "مقبولة" if invitation.get("accepted_at") else "قيد الانتظار"
+            st.write(
+                f"- {safe_log.mask_email(invitation.get('email'))} — "
+                f"{rbac.role_label_ar(invitation.get('role')) or '-'} — {state_label}")
+
+
 PAGES = {
     "نظرة عامة": page_overview,
     "الوظائف": page_jobs,
@@ -2089,6 +2455,8 @@ PAGES = {
     "ملف مرشح": page_candidate_profile,
     "رفع CV يدويًا": page_manual_upload,
     "سجل الإيميلات": page_logs,
+    "إعدادات الأمان": page_security_settings,
+    "إدارة المؤسسة": page_organization_management,
 }
 
 _allowed_page_names = [name for name in rbac.allowed_pages(_CURRENT_ROLE) if name in PAGES]
@@ -2114,6 +2482,34 @@ with st.sidebar:
     user_label = current_user.get("full_name") or current_user.get("email")
     if user_label:
         st.caption(str(user_label))
+    active_org_name = st.session_state.get("active_organization_name")
+    if active_org_name:
+        st.caption(f"المؤسسة: {active_org_name}")
+    available_orgs = st.session_state.get("available_organizations") or []
+    if len(available_orgs) > 1:
+        org_map = {item["organization_id"]: item for item in available_orgs}
+        current_org_id = st.session_state.get("active_organization_id")
+        selected_org_id = st.selectbox(
+            "تبديل المؤسسة", list(org_map),
+            index=list(org_map).index(current_org_id) if current_org_id in org_map else 0,
+            format_func=lambda value: org_map[value]["organization_name"],
+            key="sidebar_organization_switch",
+        )
+        if selected_org_id != current_org_id and st.button(
+                "تأكيد تبديل المؤسسة", width="stretch"):
+            try:
+                switch_client = user_storage.create_user_client(st.session_state)
+                switched = tenant_context.select_organization(
+                    st.session_state, switch_client, selected_org_id,
+                    transient_clearer=_clear_tenant_transients)
+            except user_storage.UserStorageError:
+                switched = {"ok": False}
+            if switched.get("ok"):
+                st.rerun()
+            tenant_context.clear_tenant_context(
+                st.session_state, transient_clearer=_clear_tenant_transients)
+            st.error("تعذر تبديل المؤسسة.")
+            st.stop()
     role_label = rbac.role_label_ar(_CURRENT_ROLE)
     if role_label:
         st.caption(f"الدور: {role_label}")
@@ -2133,6 +2529,7 @@ with st.sidebar:
     st.markdown('<div class="tf-sidebar-note">النظام يقدّم ترتيبًا وتفسيرًا للنتائج، بينما يبقى قرار التوظيف النهائي لدى الفريق المختص.</div>',
                 unsafe_allow_html=True)
     if st.button("تسجيل الخروج", width="stretch"):
+        tenant_context.clear_tenant_context(st.session_state)
         _clear_user_scoped_state()
         auth_client.sign_out(st.session_state)
         st.rerun()

@@ -14,14 +14,17 @@ for _stream in (sys.stdout, sys.stderr):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-import config  # noqa: E402
-import ai_parser  # noqa: E402
-
 SAMPLE_CV = ("Ahmed Mohammed, Mechanical Engineer, 5 years experience, Riyadh, "
              "skills: AutoCAD, HVAC, English")
 
 
 def main() -> int:
+    # Keep the live smoke-test dependencies lazy. unittest discovery can then
+    # inspect this file without importing an AI SDK, reading provider settings,
+    # or creating any possibility of an external request.
+    import config
+    import ai_parser
+
     # 1) التأكد من الإعدادات (بدون طباعة المفتاح)
     print("AI_PROVIDER =", config.AI_PROVIDER)
     if config.AI_PROVIDER != "gemini":

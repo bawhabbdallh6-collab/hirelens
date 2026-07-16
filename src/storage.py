@@ -7,23 +7,29 @@ from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
-from supabase import create_client, Client
-
 import config
 import job_validation
 import safe_log
+import service_storage
 
-_client: Optional[Client] = None
 _COMPLETED_EMAIL_STATUSES = frozenset({
     "processed", "skipped", "duplicate", "no_attachment", "unsupported_format",
 })
 
 
-def db() -> Client:
-    global _client
-    if _client is None:
-        _client = create_client(config.SUPABASE_URL, config.SUPABASE_SERVICE_KEY)
-    return _client
+def db():
+    """Removed unsafe global service client.
+
+    Legacy callers fail closed. Trusted workers must create an explicitly
+    tenant-bound repository through :mod:`service_storage`; Dashboard code must
+    use :mod:`user_storage`.
+    """
+    raise service_storage.ServiceStorageError("UNSCOPED_SERVICE_CLIENT_FORBIDDEN")
+
+
+def tenant_repository(organization_id: str, *, integration_id: str | None = None):
+    return service_storage.service_repository(
+        organization_id, integration_id=integration_id)
 
 
 def file_hash(data: bytes) -> str:
