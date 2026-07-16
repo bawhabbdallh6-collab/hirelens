@@ -37,7 +37,8 @@ PASS, WARN, FAIL, UNKNOWN = "PASS", "WARN", "FAIL", "UNKNOWN"
 CORE_MODULES = [
     "config", "runtime_security", "rbac", "auth_client", "storage",
     "ingestion_lock", "job_validation", "file_security", "safe_log",
-    "matcher", "cv_detect", "extract_text",
+    "matcher", "cv_detect", "extract_text", "onboarding", "onboarding_ai",
+    "provisioning", "integration_secrets",
 ]
 
 RUN_SCRIPTS = [
@@ -48,6 +49,15 @@ RUN_SCRIPTS = [
 OPS_DOCS = [
     "PRODUCTION-OPERATIONS-RUNBOOK.md", "PRODUCTION-VALIDATION-CHECKLIST.md",
     "CLIENT-DEPLOYMENT-GUIDE.md", "MIGRATIONS-GUIDE.md",
+    "ONBOARDING-SETUP-GUIDE.md", "ONBOARDING-SECURITY-CHECKLIST.md",
+    "ONBOARDING-STATE-MACHINE.md",
+]
+
+ONBOARDING_EDGE_FUNCTIONS = [
+    "onboarding-create", "onboarding-verify-email",
+    "onboarding-create-invoice", "onboarding-status", "onboarding-plans",
+    "moyasar-callback", "provision-customer", "google-oauth-start",
+    "google-oauth-callback", "notification-worker",
 ]
 
 _JWT_LIKE = re.compile(r"eyJ[A-Za-z0-9_-]{20,}")
@@ -61,7 +71,7 @@ def _git_lines(project_root: Path, *args: str) -> list[str] | None:
                                 capture_output=True, text=True, timeout=30)
     except Exception:
         return None
-    if result.returncode not in (0, 1):
+    if result.returncode != 0:
         return None
     return result.stdout.splitlines()
 
@@ -267,6 +277,49 @@ def run_readiness(project_root: Path, env_values: dict,
         "وجود src/rbac.py")
     add(PASS if (project_root / "src" / "ingestion_lock.py").exists() else FAIL,
         "وجود src/ingestion_lock.py")
+
+    # 17) Onboarding Edge: وجود التصاميم المحلية فقط؛ لا تشغيل أو اتصال.
+    for function_name in ONBOARDING_EDGE_FUNCTIONS:
+        entry = project_root / "supabase" / "functions" / function_name / "index.ts"
+        add(PASS if entry.exists() else FAIL,
+            f"وجود Edge Function {function_name}")
+    edge_config = project_root / "supabase" / "config.toml"
+    add(PASS if edge_config.exists() else FAIL,
+        "وجود supabase/config.toml")
+    migration_007 = project_root / "migrations" / "007_add_self_service_onboarding.sql"
+    add(PASS if migration_007.exists() else FAIL,
+        "وجود migration 007 onboarding")
+
+    # 18) كل اسم إعداد تطلبه Edge موثق دون قراءة أي قيمة فعلية. هذا يمنع
+    # نشر Function تفشل بسبب Secret جديد غير مذكور في Runbook.
+    edge_root = project_root / "supabase" / "functions"
+    edge_source = "\n".join(
+        path.read_text(encoding="utf-8", errors="replace")
+        for path in edge_root.rglob("*.ts")
+    ) if edge_root.exists() else ""
+    edge_env_names = set(re.findall(
+        r'(?:requireEnv|requireHttpsEnv|optionalEnv|envFlag)\(\s*"([A-Z0-9_]+)"',
+        edge_source))
+    setup_path = project_root / "ONBOARDING-SETUP-GUIDE.md"
+    setup_text = setup_path.read_text(encoding="utf-8", errors="replace") \
+        if setup_path.exists() else ""
+    undocumented = sorted(name for name in edge_env_names
+                          if name not in setup_text)
+    add(FAIL if undocumented else PASS,
+        "توثيق أسماء إعدادات Edge المطلوبة",
+        "، ".join(undocumented) if undocumented
+        else f"{len(edge_env_names)} اسمًا — بلا قيم")
+
+    fixed_bucket = "hirelens-onboarding-private"
+    bucket_contract_ok = (
+        migration_007.exists()
+        and fixed_bucket in migration_007.read_text(
+            encoding="utf-8", errors="replace")
+        and fixed_bucket in edge_source
+        and fixed_bucket in setup_text
+    )
+    add(PASS if bucket_contract_ok else FAIL,
+        "تطابق bucket مستندات onboarding الخاص")
 
     return checks
 

@@ -64,6 +64,7 @@ import tenant_context  # noqa: E402
 import user_storage  # noqa: E402
 
 import billing_page  # noqa: E402  (وحدة داشبورد — بجوار هذا الملف)
+import connect_email_page  # noqa: E402
 
 st.set_page_config(page_title="HireLens — منصة قرارات التوظيف", page_icon="H", layout="wide")
 
@@ -82,7 +83,8 @@ _USER_SCOPED_KEYS = {
     "job_detail_filters", "cand_filters", "pull_summary", "job_added_msg",
     "job_update_flash", "reset_job_status_widget", "rematch_msg",
     "mu_result", "mu_status", "mu_error", "jd_page_no", "cand_page_no",
-    "sidebar_organization_switch",
+    "sidebar_organization_switch", "google_oauth_authorization_url",
+    "selected_gmail_integration_id", "_gmail_integration_scope",
 }
 _USER_SCOPED_PREFIXES = (
     "xlsx_", "dl_", "preview_", "allpages_", "resume_sel_", "rawtxt_",
@@ -101,6 +103,21 @@ def _clear_user_scoped_state() -> None:
         if key in _USER_SCOPED_KEYS or key_text.startswith(_USER_SCOPED_PREFIXES):
             st.session_state.pop(key, None)
     st.session_state.pop("_rbac_user_scope", None)
+
+
+def _clear_public_onboarding_draft() -> None:
+    """Discard anonymous form PII and uploaded bytes outside the form route."""
+    for key in list(st.session_state):
+        if str(key).startswith("onb_"):
+            st.session_state.pop(key, None)
+
+
+def _clear_public_onboarding_state() -> None:
+    """Discard all anonymous onboarding proofs/artifacts at the auth boundary."""
+    _clear_public_onboarding_draft()
+    for key in list(st.session_state):
+        if str(key).startswith("onboarding_"):
+            st.session_state.pop(key, None)
 
 
 def _sync_user_scope() -> None:
@@ -253,18 +270,55 @@ def _render_tenant_selector(user_client) -> None:
     _logout_from_gate("tenant_selector_logout")
 
 
+# Public onboarding is intentionally routed before authentication. Its Edge
+# proofs remain authoritative, so a signed-in browser neither bypasses nor
+# loses a verification/status link. Leaving these routes clears anonymous PII.
+_public_params = dict(st.query_params)
+_public_view = str(_public_params.get("view") or "").strip().lower()
+_public_onboarding_views = {
+    "plans", "plan-details", "onboarding", "verify-email", "onboarding-status",
+}
+if _public_view in _public_onboarding_views:
+    if _public_view == "onboarding":
+        pass
+    elif _public_view in {"verify-email", "onboarding-status"}:
+        _clear_public_onboarding_draft()
+    else:
+        _clear_public_onboarding_state()
+    with st.sidebar:
+        st.markdown('<span style="display:none">.</span>', unsafe_allow_html=True)
+    if _public_view in {"plans", "plan-details"}:
+        import public_plan_details  # noqa: E402
+        public_plan_details.render_public_plan_details(
+            str(_public_params.get("plan") or ""))
+    elif _public_view == "onboarding":
+        import public_onboarding  # noqa: E402
+        public_onboarding.render_public_onboarding(
+            str(_public_params.get("plan") or ""))
+    elif _public_view == "verify-email":
+        import public_onboarding  # noqa: E402
+        public_onboarding.render_email_verification(
+            str(_public_params.get("token") or ""))
+    else:
+        import onboarding_status  # noqa: E402
+        onboarding_status.render_onboarding_status(
+            str(_public_params.get("ref") or ""))
+    st.stop()
+else:
+    _clear_public_onboarding_state()
+
 auth_gate = auth_client.restore_session(st.session_state)
 if not auth_client.is_authenticated(st.session_state):
     tenant_context.clear_tenant_context(
         st.session_state, transient_clearer=_clear_tenant_transients)
     _clear_user_scoped_state()
-    import public_site  # noqa: E402
     with st.sidebar:
         st.markdown('<span style="display:none">.</span>', unsafe_allow_html=True)
     if auth_gate.get("status") in {"inactive", "profile_missing", "profile_error"}:
         st.error(rbac.PROFILE_PERMISSIONS_UNAVAILABLE_MESSAGE)
     elif auth_gate.get("status") == "session_expired":
         st.warning("انتهت جلسة تسجيل الدخول. سجّل الدخول مجددًا.")
+    import public_site  # noqa: E402
     public_site.render_public_site()
     st.stop()
 
@@ -2457,6 +2511,12 @@ def page_billing():
         _tenant_user_client, _TENANT_REPOSITORY.context)
 
 
+def page_connect_email():
+    connect_email_page.render_connect_email_page(
+        _tenant_user_client, _TENANT_REPOSITORY.context,
+        access_token=str(st.session_state.get("access_token") or ""))
+
+
 PAGES = {
     "نظرة عامة": page_overview,
     "الوظائف": page_jobs,
@@ -2468,12 +2528,14 @@ PAGES = {
     "إعدادات الأمان": page_security_settings,
     "إدارة المؤسسة": page_organization_management,
     billing_page.PAGE_TITLE: page_billing,
+    connect_email_page.PAGE_TITLE: page_connect_email,
 }
 
 # صفحات إضافية مربوطة بصلاحيات RBAC القائمة دون تعديل مصفوفة rbac المجمّدة.
 # «الباقات والفوترة» تتبع MANAGE_ORGANIZATION: المالك والمدير فقط.
 _EXTRA_PAGE_PERMISSIONS = {
     billing_page.PAGE_TITLE: rbac.MANAGE_ORGANIZATION,
+    connect_email_page.PAGE_TITLE: rbac.MANAGE_ORGANIZATION,
 }
 
 

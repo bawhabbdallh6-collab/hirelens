@@ -1,0 +1,39 @@
+# Local design only. Deployment remains a separate reviewed/manual step.
+# Public onboarding endpoints use proof tokens, durable rate limits, and exact
+# origin checks inside the function. They do not accept organization_id/price.
+[functions.onboarding-plans]
+verify_jwt = false
+
+[functions.onboarding-create]
+verify_jwt = false
+
+[functions.onboarding-verify-email]
+verify_jwt = false
+
+[functions.onboarding-create-invoice]
+verify_jwt = false
+
+[functions.onboarding-status]
+verify_jwt = false
+
+# Provider redirects/callbacks cannot present a Supabase user JWT. Security is
+# server-side invoice verification or an expiring, single-use OAuth state.
+[functions.moyasar-callback]
+verify_jwt = false
+
+[functions.google-oauth-callback]
+verify_jwt = false
+
+# Authenticated account holder. Function additionally requires AAL2 and reads
+# owner/admin membership from organization_members.
+[functions.google-oauth-start]
+verify_jwt = true
+
+# Trusted background workers use a dedicated, high-entropy bearer capability
+# checked in constant time by the function. The scheduler never receives the
+# Supabase service-role key, and the service-role key remains runtime-internal.
+[functions.provision-customer]
+verify_jwt = false
+
+[functions.notification-worker]
+verify_jwt = false

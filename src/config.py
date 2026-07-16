@@ -49,6 +49,8 @@ if IS_DASHBOARD_PROCESS:
     # process and keep the exported config attribute empty/fail-closed.
     os.environ.pop("SUPABASE_SERVICE_KEY", None)
     os.environ.pop("MOYASAR_SECRET_KEY", None)
+    os.environ.pop("ONBOARDING_WORKER_SECRET", None)
+    os.environ.pop("GOOGLE_OAUTH_CLIENT_SECRET", None)
     _load_dashboard_environment()
 else:
     load_dotenv(_ENV_PATH)
@@ -128,6 +130,20 @@ except ValueError:
 # المفتاح السري للخلفية الموثوقة فقط (workers / Edge) — يُحذف من عملية الداشبورد
 # أعلاه ولا يُطبع أبدًا. الداشبورد يرى اسم Edge Function فقط.
 MOYASAR_SECRET_KEY = "" if IS_DASHBOARD_PROCESS else _get("MOYASAR_SECRET_KEY")
+
+# ===== أتمتة عمال Onboarding (worker فقط — لا شيء منها في الداشبورد) =====
+# سر قدرة الجدولة نفسه المستخدم لدى Edge (Bearer للعمال) — ليس service key.
+ONBOARDING_WORKER_SECRET = ("" if IS_DASHBOARD_PROCESS
+                            else _get("ONBOARDING_WORKER_SECRET"))
+# اعتماد Google OAuth للعامل المحلي (تبادل Refresh→Access في الذاكرة فقط).
+GOOGLE_OAUTH_CLIENT_ID = _get("GOOGLE_OAUTH_CLIENT_ID")
+GOOGLE_OAUTH_CLIENT_SECRET = ("" if IS_DASHBOARD_PROCESS
+                              else _get("GOOGLE_OAUTH_CLIENT_SECRET"))
+try:
+    ONBOARDING_DISPATCH_INTERVAL_SECONDS = int(
+        _get("ONBOARDING_DISPATCH_INTERVAL_SECONDS", "60") or "60")
+except ValueError:
+    ONBOARDING_DISPATCH_INTERVAL_SECONDS = 60
 MOYASAR_API_BASE = _get("MOYASAR_API_BASE", "https://api.moyasar.com/v1")
 # اسم Supabase Edge Function المراجَعة لإنشاء فواتير Hosted Invoice.
 # فارغ = الدفع من الداشبورد معطّل (Fail Closed).

@@ -117,7 +117,7 @@ def render_public_site() -> None:
         '<div class="ps-nav"><div class="ps-logo">HireLens</div>'
         '<div class="ps-links">'
         '<a href="#features">المميزات</a><a href="#how">كيف يعمل</a>'
-        '<a href="#pricing">الأسعار</a><a href="#contact">تواصل معنا</a>'
+        '<a href="?view=plans">الباقات والاشتراك</a><a href="#contact">تواصل معنا</a>'
         '</div></div>', unsafe_allow_html=True)
 
     # وضع تسجيل الدخول
@@ -186,6 +186,13 @@ def render_public_site() -> None:
         '<div class="setup">تخصيص حسب الاحتياج</div><ul><li>3,000+ سيرة شهريًا</li>'
         '<li>مستخدمون غير محدودين</li><li>بيئة خاصة ودعم متقدم</li></ul></div>'
         '</div></div>', unsafe_allow_html=True)
+    _, pricing_cta, _ = st.columns([1, 1.2, 1])
+    with pricing_cta:
+        if st.button("عرض تفاصيل الباقات والاشتراك", type="primary",
+                     width="stretch", key="public_plans_cta"):
+            st.query_params.clear()
+            st.query_params["view"] = "plans"
+            st.rerun()
 
     # الأسئلة الشائعة
     with st.container():

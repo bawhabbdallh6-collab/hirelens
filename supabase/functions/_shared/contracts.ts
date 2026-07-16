@@ -1,0 +1,57 @@
+/**
+ * Edge-to-database contract. All RPCs except the public plan catalogue are
+ * service-role only. Arguments that end in `_hash` are PostgreSQL bytea values
+ * (`\\x` followed by lowercase SHA-256 hex), never raw bearer tokens.
+ */
+export const RPC = Object.freeze({
+  publicPlans: "hirelens_public_onboarding_plans",
+  consumeRateLimit: "hirelens_consume_onboarding_rate_limit",
+  createOnboarding: "hirelens_create_customer_onboarding",
+  attachDocument: "hirelens_attach_onboarding_document",
+  failDocument: "hirelens_fail_onboarding_document",
+  verifyEmail: "hirelens_verify_onboarding_email",
+  publicStatus: "hirelens_onboarding_public_status",
+  reserveInvoice: "hirelens_reserve_onboarding_invoice",
+  finalizeInvoice: "hirelens_finalize_onboarding_invoice",
+  failInvoice: "hirelens_fail_onboarding_invoice",
+  invoiceForCallback: "hirelens_onboarding_invoice_for_callback",
+  applyPaidInvoice: "hirelens_apply_paid_onboarding_invoice",
+  prepareProvisioning: "hirelens_prepare_customer_provisioning",
+  claimProvisioning: "hirelens_claim_provisioning_job",
+  materializeProvisioning: "hirelens_materialize_customer_account",
+  advanceProvisioning: "hirelens_advance_provisioning_job",
+  failProvisioning: "hirelens_fail_provisioning_job",
+  resolveOwner: "hirelens_resolve_provisioning_owner",
+  finalizeDocumentMove: "hirelens_finalize_onboarding_document_move",
+  finalizeAccount: "hirelens_finalize_customer_account",
+  createOauthState: "hirelens_create_oauth_state",
+  claimOauthState: "hirelens_claim_oauth_state",
+  storeIntegrationSecret: "hirelens_store_integration_refresh_secret",
+  finalizeGoogleIntegration: "hirelens_finalize_google_integration",
+  failGoogleIntegration: "hirelens_fail_google_integration",
+  claimNotification: "hirelens_claim_notification",
+  notificationPayload: "hirelens_notification_delivery_payload",
+  completeNotification: "hirelens_complete_notification",
+  failNotification: "hirelens_fail_notification",
+  syncReady: "hirelens_integration_sync_ready",
+  claimIntegrationSync: "hirelens_claim_integration_sync_job",
+  integrationSyncMaterial: "hirelens_integration_sync_material",
+  completeIntegrationSync: "hirelens_complete_integration_sync_job",
+  failIntegrationSync: "hirelens_fail_integration_sync_job",
+  reconcileOnboarding: "hirelens_reconcile_onboarding_jobs",
+});
+
+export const PROVISIONING_STEPS = Object.freeze([
+  "organization",
+  "profile",
+  "owner_user",
+  "membership",
+  "subscription",
+  "plan_limits",
+  "settings",
+  "storage_prefix",
+  "integration_stub",
+  "welcome_email",
+  "internal_email",
+  "waiting_integration",
+]);
