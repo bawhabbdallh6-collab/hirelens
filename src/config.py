@@ -23,7 +23,8 @@ _DASHBOARD_ENV_ALLOWLIST = frozenset({
     "GEMINI_API_KEY", "GEMINI_MODEL",
     "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_ANON_KEY",
     "SUPABASE_STORAGE_BUCKET", "APP_ENV", "AUTH_PROVIDER",
-    "INVITATION_EDGE_FUNCTION", "DASHBOARD_USERNAME", "DASHBOARD_PASSWORD",
+    "INVITATION_EDGE_FUNCTION", "BILLING_EDGE_FUNCTION",
+    "DASHBOARD_USERNAME", "DASHBOARD_PASSWORD",
     "STRONG_MATCH_THRESHOLD", "DEBUG_DASHBOARD",
 })
 
@@ -47,6 +48,7 @@ if IS_DASHBOARD_PROCESS:
     # An inherited worker secret is a deployment error. Remove it from this
     # process and keep the exported config attribute empty/fail-closed.
     os.environ.pop("SUPABASE_SERVICE_KEY", None)
+    os.environ.pop("MOYASAR_SECRET_KEY", None)
     _load_dashboard_environment()
 else:
     load_dotenv(_ENV_PATH)
@@ -121,6 +123,20 @@ try:
     GMAIL_MAX_MESSAGES = int(_get("GMAIL_MAX_MESSAGES", "10") or "10")
 except ValueError:
     GMAIL_MAX_MESSAGES = 10
+
+# ===== الفوترة (Moyasar) =====
+# المفتاح السري للخلفية الموثوقة فقط (workers / Edge) — يُحذف من عملية الداشبورد
+# أعلاه ولا يُطبع أبدًا. الداشبورد يرى اسم Edge Function فقط.
+MOYASAR_SECRET_KEY = "" if IS_DASHBOARD_PROCESS else _get("MOYASAR_SECRET_KEY")
+MOYASAR_API_BASE = _get("MOYASAR_API_BASE", "https://api.moyasar.com/v1")
+# اسم Supabase Edge Function المراجَعة لإنشاء فواتير Hosted Invoice.
+# فارغ = الدفع من الداشبورد معطّل (Fail Closed).
+BILLING_EDGE_FUNCTION = _get("BILLING_EDGE_FUNCTION")
+# فترة السماح بعد استحقاق التجديد قبل الإيقاف (أيام)
+try:
+    BILLING_GRACE_DAYS = int(_get("BILLING_GRACE_DAYS", "7") or "7")
+except ValueError:
+    BILLING_GRACE_DAYS = 7
 
 # ===== حماية الداشبورد =====
 # تُستخدم فقط عندما AUTH_PROVIDER=legacy؛ لا تُستخدم لتسجيل دخول Supabase.

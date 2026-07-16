@@ -63,6 +63,8 @@ import safe_log  # noqa: E402
 import tenant_context  # noqa: E402
 import user_storage  # noqa: E402
 
+import billing_page  # noqa: E402  (وحدة داشبورد — بجوار هذا الملف)
+
 st.set_page_config(page_title="HireLens — منصة قرارات التوظيف", page_icon="H", layout="wide")
 
 # ---------- بوابة أمان بيئة التشغيل (Client Hardening) — قبل أي شيء آخر ----------
@@ -87,6 +89,8 @@ _USER_SCOPED_PREFIXES = (
     "edit_job_", "jobstatus_", "st_", "mklink_", "show_", "more_",
     "add_job_", "tenant_",
     "auth_widget_",
+    # حالة الفوترة مرتبطة بمؤسسة محددة — تُمسح مع تبديل المؤسسة/المستخدم.
+    "billing_",
 )
 
 
@@ -2447,6 +2451,12 @@ def page_organization_management():
                 f"{rbac.role_label_ar(invitation.get('role')) or '-'} — {state_label}")
 
 
+def page_billing():
+    # الصفحة تعمل بعميل المستخدم (RLS) وسياق المؤسسة المتحقق منه لهذا الـ rerun فقط.
+    billing_page.render_billing_page(
+        _tenant_user_client, _TENANT_REPOSITORY.context)
+
+
 PAGES = {
     "نظرة عامة": page_overview,
     "الوظائف": page_jobs,
@@ -2457,9 +2467,27 @@ PAGES = {
     "سجل الإيميلات": page_logs,
     "إعدادات الأمان": page_security_settings,
     "إدارة المؤسسة": page_organization_management,
+    billing_page.PAGE_TITLE: page_billing,
 }
 
+# صفحات إضافية مربوطة بصلاحيات RBAC القائمة دون تعديل مصفوفة rbac المجمّدة.
+# «الباقات والفوترة» تتبع MANAGE_ORGANIZATION: المالك والمدير فقط.
+_EXTRA_PAGE_PERMISSIONS = {
+    billing_page.PAGE_TITLE: rbac.MANAGE_ORGANIZATION,
+}
+
+
+def _page_permission(page_name):
+    return (rbac.page_permission(page_name)
+            or _EXTRA_PAGE_PERMISSIONS.get(page_name))
+
+
 _allowed_page_names = [name for name in rbac.allowed_pages(_CURRENT_ROLE) if name in PAGES]
+_allowed_page_names += [
+    name for name, permission in _EXTRA_PAGE_PERMISSIONS.items()
+    if name in PAGES and name not in _allowed_page_names
+    and rbac.has_permission(_CURRENT_ROLE, permission)
+]
 _requested_page = st.session_state.get("page")
 _page_was_denied = bool(_requested_page and _requested_page not in _allowed_page_names)
 if not _allowed_page_names:
@@ -2535,7 +2563,7 @@ with st.sidebar:
         st.rerun()
 
 selected_page = st.session_state.get("page")
-selected_permission = rbac.page_permission(selected_page)
+selected_permission = _page_permission(selected_page)
 if _page_was_denied:
     st.error(rbac.PAGE_DENIED_MESSAGE)
 elif selected_page not in PAGES or selected_permission is None:
