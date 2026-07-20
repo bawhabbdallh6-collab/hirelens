@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import streamlit as st
 
+import config
+import local_demo
 import onboarding
 from onboarding_shared import (
     edge_client, format_price, public_error, render_public_shell, set_public_view,
@@ -11,7 +13,13 @@ from onboarding_shared import (
 
 @st.cache_data(ttl=300, max_entries=4, show_spinner=False)
 def load_public_plans() -> list[dict]:
-    """The Edge Function exposes an allow-listed public catalogue only."""
+    """The Edge Function exposes an allow-listed public catalogue only.
+
+    وضع المعاينة المحلية (تطوير فقط): الكتالوج من src/local_demo.py مباشرة —
+    لا نداء لـ onboarding-plans ولا لأي Backend.
+    """
+    if config.LOCAL_CUSTOMER_DEMO_MODE:
+        return local_demo.demo_plans()
     response = edge_client().list_plans()
     plans = response.get("plans") if isinstance(response, dict) else None
     legal_documents = (response.get("legal_documents")
@@ -23,6 +31,9 @@ def load_public_plans() -> list[dict]:
 
 
 def _plan_limits(plan: dict) -> list[str]:
+    features = plan.get("features_ar")
+    if isinstance(features, (list, tuple)) and features:
+        return [str(item) for item in features]
     cv_limit = plan.get("cv_limit")
     user_limit = plan.get("user_limit")
     return [
@@ -47,7 +58,8 @@ def _render_plan(plan: dict, *, selected: bool) -> None:
             unsafe_allow_html=True)
         for item in _plan_limits(plan):
             st.write(f"— {item}")
-        if plan.get("price_halalas") is None:
+        if not local_demo.plan_is_payable(plan):
+            # Enterprise: لا زر دفع أبدًا — تواصل مع المبيعات فقط.
             st.link_button("تواصل مع المبيعات", "mailto:sales@hirelens.sa",
                            width="stretch")
         elif st.button("ابدأ الاشتراك", key=f"start_onboarding_{code}",
@@ -60,6 +72,9 @@ def render_public_plan_details(selected_plan_code: str | None = None) -> None:
         "اختر الباقة المناسبة لفريقك",
         "السعر والحدود تُقرأ مباشرة من كتالوج HireLens؛ لا تعتمد عملية الدفع على أي مبلغ من المتصفح.",
     )
+    if config.LOCAL_CUSTOMER_DEMO_MODE:
+        st.warning(local_demo.DEMO_NOTICE_AR)
+        st.caption("وضع المعاينة المحلية مفعّل — الباقات تُعرض من الكتالوج المحلي بلا أي Backend.")
     try:
         plans = load_public_plans()
     except onboarding.OnboardingError as exc:

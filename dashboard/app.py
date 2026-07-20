@@ -62,9 +62,12 @@ import runtime_security  # noqa: E402
 import safe_log  # noqa: E402
 import tenant_context  # noqa: E402
 import user_storage  # noqa: E402
+import onboarding_ai  # noqa: E402
 
 import billing_page  # noqa: E402  (وحدة داشبورد — بجوار هذا الملف)
+import complete_company_profile  # noqa: E402
 import connect_email_page  # noqa: E402
+import onboarding_shared  # noqa: E402
 
 st.set_page_config(page_title="HireLens — منصة قرارات التوظيف", page_icon="H", layout="wide")
 
@@ -91,6 +94,7 @@ _USER_SCOPED_PREFIXES = (
     "edit_job_", "jobstatus_", "st_", "mklink_", "show_", "more_",
     "add_job_", "tenant_",
     "auth_widget_",
+    "complete_company_profile_",
     # حالة الفوترة مرتبطة بمؤسسة محددة — تُمسح مع تبديل المؤسسة/المستخدم.
     "billing_",
 )
@@ -108,7 +112,7 @@ def _clear_user_scoped_state() -> None:
 def _clear_public_onboarding_draft() -> None:
     """Discard anonymous form PII and uploaded bytes outside the form route."""
     for key in list(st.session_state):
-        if str(key).startswith("onb_"):
+        if str(key).startswith(("onb_", "checkout_")):
             st.session_state.pop(key, None)
 
 
@@ -278,6 +282,8 @@ _public_view = str(_public_params.get("view") or "").strip().lower()
 _public_onboarding_views = {
     "plans", "plan-details", "onboarding", "verify-email", "onboarding-status",
 }
+if config.LOCAL_CUSTOMER_DEMO_MODE:
+    _public_onboarding_views.add("complete-profile-demo")
 if _public_view in _public_onboarding_views:
     if _public_view == "onboarding":
         pass
@@ -299,6 +305,9 @@ if _public_view in _public_onboarding_views:
         import public_onboarding  # noqa: E402
         public_onboarding.render_email_verification(
             str(_public_params.get("token") or ""))
+    elif _public_view == "complete-profile-demo":
+        import complete_company_profile  # noqa: E402
+        complete_company_profile.render_complete_company_profile()
     else:
         import onboarding_status  # noqa: E402
         onboarding_status.render_onboarding_status(
@@ -600,13 +609,22 @@ def _pdf_page_pngs(path: str, max_pages: int = MAX_PREVIEW_PAGES) -> tuple[list[
     مُخزّن مؤقتًا حتى لا يُعاد التحويل مع كل تفاعل في الصفحة.
     """
     import fitz  # PyMuPDF — موجود أصلًا لاستخراج النصوص
+    import file_security
     pdf_bytes = _fetch_resume_bytes(path)
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
-        pages = [
-            doc.load_page(i).get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False).tobytes("png")
-            for i in range(min(len(doc), max_pages))
-        ]
+        scale = 1.5
+        pages: list[bytes] = []
+        for i in range(min(len(doc), max_pages)):
+            page = doc.load_page(i)
+            try:
+                # حارس قنبلة الأبعاد: تخطَّ الصفحة العملاقة بدل استنزاف الذاكرة.
+                file_security.assert_safe_render_area(
+                    page.rect.width, page.rect.height, scale)
+            except file_security.FileSecurityError:
+                continue
+            pages.append(page.get_pixmap(
+                matrix=fitz.Matrix(scale, scale), alpha=False).tobytes("png"))
         return pages, len(doc)
     finally:
         doc.close()
@@ -2517,6 +2535,36 @@ def page_connect_email():
         access_token=str(st.session_state.get("access_token") or ""))
 
 
+def page_complete_company_profile():
+    adapter = onboarding_ai.configured_document_adapter(config)
+
+    def ai_review(*, document, mime_type, provided_fields):
+        return onboarding_ai.review_document_optional(
+            adapter, document, mime_type=mime_type,
+            provided_fields=provided_fields)
+
+    def upload_document(*, organization_id, document):
+        try:
+            result = onboarding_shared.edge_client().upload_company_profile_document(
+                access_token=str(st.session_state.get("access_token") or ""),
+                organization_id=organization_id,
+                document=document,
+            )
+        except Exception:
+            return {"ok": False, "error_code": "CR_DOCUMENT_UPLOAD_FAILED"}
+        return {
+            "ok": (str(result.get("status") or "") == "attached"
+                   and result.get("document_uploaded") is True),
+        }
+
+    complete_company_profile.render_complete_company_profile(
+        _tenant_user_client,
+        _TENANT_REPOSITORY.context,
+        upload_callback=upload_document,
+        ai_review=ai_review,
+    )
+
+
 PAGES = {
     "نظرة عامة": page_overview,
     "الوظائف": page_jobs,
@@ -2529,6 +2577,7 @@ PAGES = {
     "إدارة المؤسسة": page_organization_management,
     billing_page.PAGE_TITLE: page_billing,
     connect_email_page.PAGE_TITLE: page_connect_email,
+    complete_company_profile.PAGE_TITLE: page_complete_company_profile,
 }
 
 # صفحات إضافية مربوطة بصلاحيات RBAC القائمة دون تعديل مصفوفة rbac المجمّدة.
@@ -2536,6 +2585,7 @@ PAGES = {
 _EXTRA_PAGE_PERMISSIONS = {
     billing_page.PAGE_TITLE: rbac.MANAGE_ORGANIZATION,
     connect_email_page.PAGE_TITLE: rbac.MANAGE_ORGANIZATION,
+    complete_company_profile.PAGE_TITLE: rbac.MANAGE_ORGANIZATION,
 }
 
 
@@ -2551,6 +2601,10 @@ _allowed_page_names += [
     and rbac.has_permission(_CURRENT_ROLE, permission)
 ]
 _requested_page = st.session_state.get("page")
+_post_auth_page = str(st.session_state.pop("post_auth_page", "") or "")
+if _post_auth_page in _allowed_page_names:
+    _requested_page = _post_auth_page
+    st.session_state["page"] = _post_auth_page
 _page_was_denied = bool(_requested_page and _requested_page not in _allowed_page_names)
 if not _allowed_page_names:
     st.error(rbac.PROFILE_PERMISSIONS_UNAVAILABLE_MESSAGE)

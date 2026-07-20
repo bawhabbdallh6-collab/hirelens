@@ -1,56 +1,65 @@
-# دليل إعداد Self-Service Onboarding
+# دليل إعداد Checkout المبسط
 
-هذا الدليل للتجهيز والمراجعة على **staging أولًا**. الملفات الموجودة في هذا
-الفرع تصميم محلي فقط؛ لم تُطبّق Migration، ولم تُنشر Edge Functions، ولم يتم
-الاتصال بخدمات Supabase أو Moyasar أو Google.
+هذا دليل تجهيز ومراجعة على **staging أولًا**. التغييرات الموجودة في الفرع محلية
+فقط: لم تُطبّق migrations، ولم تُنشر Edge Functions، ولم يُجر اتصال حقيقي بميسر
+أو Google أو Supabase أثناء الاختبارات المحلية.
 
 ## 1. ترتيب التطبيق اليدوي
 
-1. خذ Backup وتحقق من Restore في بيئة معزولة.
+1. خذ Backup واختبر Restore في بيئة معزولة.
 2. طبّق migrations `001` إلى `006` بالترتيب وفق `MIGRATIONS-GUIDE.md`.
-3. راجع `migrations/007_add_self_service_onboarding.sql` يدويًا، ثم طبّقه على
-   staging فقط.
-4. تحقق من القيود وRLS والمنح قبل إدخال أي بيانات حقيقية.
-5. أنشئ bucket خاصًا باسم `hirelens-onboarding-private`. لا تفعّل `public`،
-   ولا تنشئ Public URL. الاسم ثابت لأن Migration وEdge يفشلان مغلقًا عند
-   اختلافه.
-6. انشر Edge Functions بعد تثبيت الأسرار والـURLs المسموحة.
-7. اختبر الرحلة كاملة بمفاتيح Moyasar وGoogle التجريبية قبل الإنتاج.
+3. راجع ثم طبّق `007_add_self_service_onboarding.sql`.
+4. راجع ثم طبّق `008_add_worker_automation.sql` بعد تفعيل متطلباته.
+5. راجع ثم طبّق `009_simplify_customer_checkout.sql`؛ لا تعدل 001–008.
+6. نفّذ فحوص SQL/RLS والعزل على staging قبل نشر Edge Functions.
+7. انشر Edge Functions من نفس revision ثم اختبر الرحلة كاملة بمفاتيح اختبارية.
 
-لا تُستخدم `schema_reset.sql` أو النسخة المؤرشفة كطريقة نشر أو rollback.
+Migration 009 ينقل الطلب الجديد مباشرة إلى `checkout_ready`، يجعل بيانات الملف
+المؤجلة nullable/defaulted بأمان، ويضيف عقود تأكيد Gmail وإعدادات المزامنة ورفع
+السجل بعد الدفع وحالات المصالحة للعمليات الخارجية الغامضة. لا يشغّل SQL تلقائيًا.
+
+### مصالحة عقود 007 القديمة
+
+الطلبات القديمة التي دُفعت قبل وجود لقطة الاستحقاقات تُعزل برمز
+`ENTITLEMENT_SNAPSHOT_REQUIRED`. بعد التحقق التشغيلي من مدة الباقة وحدودها وقت
+الدفع، يستخدم مسؤول موثوق فقط RPC
+`hirelens_resolve_entitlement_reconciliation` لإدخال القيم التاريخية وإعادة
+التجهيز. لا تُستنتج القيم من الكتالوج الحالي، ولا يملك `authenticated` أو
+`anon` صلاحية استدعاء RPC المصالحة.
 
 ## 2. Edge Functions
 
-الوظائف العامة محدودة ببوابات proof/rate limit ولا تحمل `service_role` إلى
-المتصفح:
+الرحلة العامة:
 
-- `onboarding-plans`
-- `onboarding-create`
-- `onboarding-verify-email`
-- `onboarding-create-invoice`
-- `onboarding-status`
-- `moyasar-callback`
+- `onboarding-plans`: كتالوج الخطط العام المحدود.
+- `onboarding-create`: Checkout المختصر فقط؛ لا سعر/عملة/مؤسسة من العميل.
+- `onboarding-create-invoice`: إنشاء أو إعادة استخدام Hosted Invoice.
+- `moyasar-callback`: إثبات الدفع Server-to-Server وتجهيز job فقط.
+- `onboarding-status`: حالة عامة محدودة باستخدام reference وproof.
 
-الوظائف التالية موثوقة أو تتطلب جلسة مستخدم وAAL2:
+العامل الخلفي:
 
-- `provision-customer` — عامل خلفي فقط.
-- `notification-worker` — عامل outbox فقط.
-- `google-oauth-start` — Owner/Admin مسجل مع AAL2.
-- `google-oauth-callback` — Google state أحادي الاستخدام.
+- `provision-customer`: إنشاء الموارد وإرسال دعوة Auth بعد الدفع فقط.
+- `notification-worker`: رسائل deduplicated، مع مصالحة عند النتيجة الغامضة.
+- `integration-sync-worker`: مزامنة أولية بعد التأكيد والإعدادات فقط.
+- `onboarding-dispatcher`: تفريغ الأعمال الموثوقة؛ لا يوضع سره في URL.
 
-لا تجعل وظائف العامل متاحة بجدولة تحمل مفتاحًا في URL. مرّر
-`ONBOARDING_WORKER_SECRET` في Authorization header من secret store موثوق؛ لا
-تُعطِ الـscheduler مفتاح `service_role`. حدّد مهلة وعدد محاولات، وراقب error
-codes فقط.
+ما بعد تسجيل الدخول:
 
-## 3. أسماء Supabase Secrets المطلوبة
+- `google-oauth-start`: Owner/Admin + AAL2.
+- `google-oauth-callback`: state أحادي الاستخدام، بريد من Google، token إلى Vault.
+- `google-oauth-confirm`: تأكيد صريح للحساب المخول قبل إعداد المزامنة.
+- `company-profile-cr-upload`: رفع اختياري بعد الدفع إلى bucket خاص tenant-scoped.
 
-تُضبط القيم عبر Supabase Edge Function Secrets؛ لا توضع في JavaScript العام،
-ولا في Streamlit، ولا تُسجل في logs. متغيرات `SUPABASE_*` الثلاثة أدناه
-يوفرها Runtime للمشروع تلقائيًا؛ تحقّق من وجودها ولا تحاول إنشاء Secret مخصص
-ببادئة Supabase المحجوزة:
+`onboarding-verify-email` يبقى للتوافق مع روابط الطلبات القديمة فقط؛ الرحلة الجديدة
+لا تنشئ رابط تحقق ولا تعرض هذه الصفحة.
 
-### المنصة
+## 3. أسماء إعدادات Edge المطلوبة
+
+اضبط القيم في Supabase Edge Function Secrets، لا في JavaScript العام أو Streamlit
+أو Git. هذه قائمة **أسماء فقط** دون قيم.
+
+### المنصة والعامل
 
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`
@@ -59,13 +68,9 @@ codes فقط.
 - `ONBOARDING_RATE_LIMIT_PEPPER`
 - `ONBOARDING_WORKER_SECRET`
 - `ONBOARDING_ALLOWED_ORIGINS`
-- `ONBOARDING_STORAGE_BUCKET` — يجب أن تكون قيمته
-  `hirelens-onboarding-private` حرفيًا.
+- `ONBOARDING_STORAGE_BUCKET` — يجب أن يساوي `hirelens-onboarding-private`.
 
-ولّد `ONBOARDING_WORKER_SECRET` عشوائيًا بطول مرتفع (32 بايت على الأقل)، ولا
-تعِد استخدام أي مفتاح Supabase أو OAuth أو دفع لهذه الوظيفة.
-
-### الوثائق القانونية والحماية البشرية
+### المستندات القانونية وTurnstile
 
 - `ONBOARDING_TERMS_VERSION`
 - `ONBOARDING_PRIVACY_VERSION`
@@ -76,8 +81,8 @@ codes فقط.
 - `ONBOARDING_TURNSTILE_REQUIRED`
 - `TURNSTILE_SECRET_KEY`
 
-عند تفعيل Turnstile في production يجب أن يزوّد مكوّن الواجهة المعتمد قيمة
-`onboarding_turnstile_token`. غياب السر أو الرمز مع تفعيل الشرط يفشل مغلقًا.
+فعّل `ONBOARDING_TURNSTILE_REQUIRED=true` في production. غياب السر أو الرمز عند
+تفعيل الشرط يجب أن يفشل مغلقًا.
 
 ### Moyasar
 
@@ -86,9 +91,8 @@ codes فقط.
 - `MOYASAR_ONBOARDING_CALLBACK_URL`
 - `ONBOARDING_PAYMENT_RETURN_URL`
 
-`MOYASAR_ONBOARDING_CALLBACK_URL` يشير إلى Edge callback. صفحة العودة للعرض
-فقط ولا تكتب حالة الدفع. لا تُفعّل المؤسسة إلا بعد GET خادمي ومطابقة الفاتورة
-الداخلية والمبلغ والعملة والدفع.
+صفحة العودة للعرض فقط. لا تنشأ المؤسسة إلا بعد callback موثوق وجلب الفاتورة من
+ميسر ومطابقة provider id والمبلغ والعملة وبيانات الحجز الداخلية.
 
 ### Google OAuth
 
@@ -98,10 +102,9 @@ codes فقط.
 - `CONNECT_EMAIL_RETURN_URL`
 - `OWNER_ACTIVATION_REDIRECT_URL`
 
-أضف `GOOGLE_OAUTH_REDIRECT_URI` حرفيًا إلى Google Cloud Console. الصلاحية
-المطلوبة هي `gmail.modify` فقط لأنها الأقل التي تسمح بقراءة السير وإدارة
-`CV_Processed/CV_Failed/CV_Skipped` في التنفيذ الحالي؛ لا تطلب `gmail.send`
-أو `gmail.compose` في رحلة onboarding.
+أضف redirect URI حرفيًا إلى Google Cloud Console. الصلاحية المطلوبة هي
+`gmail.modify` فقط للقراءة وإدارة وسوم المعالجة؛ لا تطلب `gmail.send` أو
+`gmail.compose`. البريد المربوط يؤخذ من Google، ويظهر للتأكيد بعد callback.
 
 ### البريد المعاملاتي
 
@@ -111,144 +114,84 @@ codes فقط.
 - `HIRELENS_INTERNAL_ADMIN_EMAIL`
 - `HIRELENS_SUPPORT_EMAIL`
 - `INTERNAL_ONBOARDING_ADMIN_URL`
-- `PUBLIC_ONBOARDING_VERIFY_URL`
+- `PUBLIC_ONBOARDING_VERIFY_URL` — توافق قديم فقط.
 - `PUBLIC_ONBOARDING_STATUS_URL`
 
-يجب أن تكون URLs عامة HTTPS على نطاق HireLens المراجع. رابط التحقق يحمل رمزًا
-أحادي الاستخدام قصير العمر. رابط الحالة يحمل `public_reference` فقط، ويُرسل
-رمز المتابعة منفصلًا ولا يُخزن خامًا في outbox.
+لا ترسل كلمة مرور أو access/refresh token. دعوة التفعيل تأتي من Supabase Auth.
+إذا لم يمكن إثبات نتيجة إرسال دعوة أو إشعار، انقلها للمصالحة ولا تعاود تلقائيًا.
 
-## 4. Streamlit
+## 4. Streamlit والروابط
 
-عملية Streamlit تستخدم فقط:
+Dashboard العام يحتاج فقط:
 
 - `SUPABASE_URL`
-- `SUPABASE_PUBLISHABLE_KEY`، أو مفتاح anon القديم مؤقتًا إذا كان المشروع ما
-  زال يعتمد عليه.
+- `SUPABASE_PUBLISHABLE_KEY` أو anon key القديم مؤقتًا.
 
-لا تضف `SUPABASE_SERVICE_ROLE_KEY` أو Moyasar secret أو Google client secret إلى
-بيئة Dashboard. المسارات العامة هي:
+لا تضف service role أو أسرار ميسر/Google إلى عملية Dashboard. الروابط العامة:
 
 - `?view=plans`
+- `?view=plan-details&plan=<PLAN-CODE>`
 - `?view=onboarding&plan=<PLAN-CODE>`
-- `?view=verify-email&token=<ONE-TIME-TOKEN>`
 - `?view=onboarding-status&ref=<PUBLIC-REFERENCE>`
 
-وجود query parameter لا يثبت دفعًا أو نشاطًا؛ الصفحة تقرأ الحالة المحدودة من
-Edge باستخدام proof منفصل.
+`?view=verify-email` للتوافق مع طلبات قديمة فقط. رابط الحالة لا يثبت الدفع؛ proof
+المستقل مطلوب ويجب ألا يخزن خامًا في قاعدة البيانات.
 
-## 5. Storage وVault
+بعد تفعيل دعوة Auth، يظهر للمالك/المدير:
+
+- `ربط بريد التوظيف`: OAuth → تأكيد الحساب → label/7-30-90/policy.
+- `إكمال بيانات المنشأة`: خطوة اختيارية يمكن تخطيها والعودة إليها لاحقًا.
+
+## 5. Storage وVault وAI
 
 - bucket `hirelens-onboarding-private` خاص، والحد الأقصى 10MB.
 - PDF/JPG/PNG فقط بعد extension + MIME + magic bytes + SHA-256 خادمي.
-- المسار المؤقت: `onboarding/{onboarding_id}/cr/{file_uuid}`.
-- المسار النهائي: `organizations/{organization_id}/onboarding/cr/{file_uuid}`.
-- لا يُستخدم اسم الملف الأصلي في المسار أو logs.
-- Refresh Token يُكتب إلى Supabase Vault من RPC خدمة فقط.
-- `organization_integrations` يحتفظ بمرجع UUID وmetadata فقط؛ امنع قراءة
-  `vault_secret_id` من واجهة العميل.
+- المسار النهائي `organizations/{organization_id}/onboarding/cr/{file_uuid}`.
+- لا يستخدم الاسم الأصلي في المسار أو logs، ولا يعاد path أو URL للعميل.
+- Refresh Token يكتب إلى Vault من RPC خدمة فقط؛ الجداول العامة تحمل UUID/metadata.
+- AI اختياري ولا يعمل إلا عند ضغط زر الاستخراج. النتيجة اقتراحات يراجعها العميل،
+  وليست تحققًا حكوميًا. فشله لا يمنع استخدام الحساب أو حفظ البيانات يدويًا.
 
-راجع منح `vault.decrypted_secrets` يدويًا وتأكد أنها غير متاحة لـ`anon` أو
-`authenticated`.
+## 6. العمال والمزامنة
 
-التنفيذ الحالي يقبل حتى 10MB، لكن Supabase توصي بـTUS Resumable Upload عندما
-يتجاوز الملف 6MB لتحسين الاعتمادية. اختبر الحد الأعلى على staging؛ وإذا ظهرت
-مهلات فاعتمد upload session خاصًا/موقعًا عبر Edge بدل زيادة حجم JSON:
-<https://supabase.com/docs/guides/storage/uploads/standard-uploads>.
-
-## 6. العمال والجدولة — التشغيل الآلي الكامل (migrations/008)
-
-النظام يعمل الآن دون أي تدخل بشري عبر طبقتين متكافئتين — اختر واحدة على الأقل
-لكل بيئة (وفي production شغّل الاثنتين: pg_cron أساسيًا وعامل المضيف احتياطًا):
-
-### (أ) الجدولة داخل Supabase — pg_cron + pg_net (الأساس في Staging/Production)
-
-1. فعّل الامتدادين من لوحة Supabase: `pg_cron` و`pg_net`
-   (‏Database → Extensions). ‏`008` يفشل مبكرًا بدونهما.
-2. ضع سرّي الإرسال في Vault (مرة واحدة لكل مشروع):
-   ```sql
-   select vault.create_secret(
-     'https://<PROJECT>.supabase.co/functions/v1/onboarding-dispatcher',
-     'hirelens/dispatch/url');
-   select vault.create_secret('<ONBOARDING_WORKER_SECRET نفسه>',
-     'hirelens/dispatch/secret');
-   ```
-3. طبّق `migrations/008_add_worker_automation.sql` (بعد 007). يسجّل جدولتين:
-   - `hirelens-onboarding-dispatch` كل دقيقة → HTTP إلى `onboarding-dispatcher`
-     الذي يفرّغ التجهيز والإشعارات والمزامنة (القفل الذري داخل RPCs
-     ‏FOR UPDATE SKIP LOCKED — لا مهمة تُعالج مرتين حتى مع نداءين متزامنين).
-   - `hirelens-onboarding-reconcile` كل 5 دقائق → مصالحة SQL خالصة تعمل حتى
-     لو تعطلت طبقة Edge كاملة.
-
-### (ب) عامل مضيف موثوق — `scripts/run_onboarding_workers.py`
+استخدم pg_cron/pg_net من Migration 008 أو العامل المضيف الموثوق:
 
 ```powershell
-# دورة واحدة (مناسبة لـ Windows Task Scheduler / cron كل دقيقة):
 venv\Scripts\python.exe scripts\run_onboarding_workers.py --once
-# أو حلقة مقيمة:
 venv\Scripts\python.exe scripts\run_onboarding_workers.py --interval 60
-# تشخيص مكوّن واحد:
-venv\Scripts\python.exe scripts\run_onboarding_workers.py --once --component sync
 ```
 
-- نسخة واحدة فقط (قفل OS-level في `.runtime/onboarding_workers.lock`).
-- يتطلب في بيئة العامل: `SUPABASE_SERVICE_KEY` و`ONBOARDING_WORKER_SECRET`
-  (نفس سر Edge) و`GOOGLE_OAUTH_CLIENT_ID/SECRET` لمنفذ المزامنة — كلها تُحذف
-  تلقائيًا من عملية الداشبورد ولا تدخل allowlist بيئتها.
-- يرفض العمل بلا هذه الإعدادات أو داخل عملية الداشبورد (fail-closed).
+العامل المضيف يتطلب secrets في بيئته المعزولة، ويحظر تشغيله داخل Dashboard.
+OAuth callback لا يجدول مزامنة قابلة للاستهلاك. `google-oauth-confirm` يثبت اختيار
+الحساب، ثم `hirelens_update_gmail_sync_preferences` يحفظ label و7/30/90 وpolicy
+ويجدول initial sync واحدًا. سحب/تحليل السير الكامل يستهلك نفس عقود pipeline
+متعدد المستأجرين؛ worker الحالي يجري bootstrap/inventory الآمن ولا يوسع الصلاحيات.
 
-### المصالحة الذاتية `hirelens_reconcile_onboarding_jobs()`
+## 7. Local Demo
 
-تعمل idempotent وتُصلح تلقائيًا: طلبًا مدفوعًا بلا `provisioning_job`
-(callback ضائع) عبر نفس RPC التحضير الرسمي · مهام `processing` تجاوز قفلها
-10 دقائق → `queued` فورًا (الخطوات نفسها idempotent فلا يتكرر عمل منجز) ·
-رسائل `sending` تجاوزت 15 دقيقة → `pending` (أو `failed` بعد سقف المحاولات) ·
-مهام مزامنة عالقة → `queued`.
+`LOCAL_CUSTOMER_DEMO_MODE=true` يعرض رحلة محلية في الذاكرة:
 
-### مزامنة Gmail التلقائية
+```text
+الباقة → Checkout → محاكاة الدفع/الحساب → محاكاة Gmail → ملف اختياري
+```
 
-نجاح OAuth يدرج مهمة `initial` في `integration_sync_jobs`؛ يلتقطها
-`integration-sync-worker` (أو منفذ Python) بقفل lease، يقرأ Refresh Token
-من Vault عبر `hirelens_integration_sync_material` (مقيد بالـ lease الحالي،
-‏service_role فقط)، يبدّله بـ Access Token في الذاكرة، ويجري جرد رسائل
-المرفقات ويحدّث `last_sync_at`. الالتقاط نفسه يرفض أي تكامل غير `connected`
-أو مؤسسة/اشتراك غير `active` — الموقوف لا يُزامَن. سحب السير الكامل
-(تنزيل/تحليل) يستهلك نفس عقود الالتقاط من pipeline متعدد المستأجرين.
+لا يتصل Demo بـSupabase أو Moyasar أو Google. لا تستخدمه في production؛
+`APP_ENV=production` مع تفعيله يوقف التشغيل بوضوح.
 
-### التعطيل والمراقبة وإعادة التشغيل الآمن
+## 8. فحوص staging الإلزامية
 
-- **تعطيل مؤقت**: `select cron.unschedule(jobid) from cron.job where jobname
-  like 'hirelens-onboarding-%';` (وإيقاف مهمة Task Scheduler إن وُجدت).
-  إعادة التفعيل بإعادة تطبيق قسم الجدولة من 008.
-- **مراقبة**: `cron.job_run_details` لآخر تشغيلات الجدولة ·
-  `provisioning_jobs`/`notification_outbox`/`integration_sync_jobs` بحالة
-  `failed` أو `attempts` مرتفعة · `onboarding_events` للأثر الكامل ·
-  ملخصات الـ dispatcher أعداد فقط (آمنة للسجلات).
-- **إعادة تشغيل مهمة فاشلة بأمان** (بعد معالجة سبب `last_error_code`):
-  ```sql
-  update provisioning_jobs
-    set status = 'queued', attempts = 0, next_retry_at = now(),
-        locked_at = null, locked_by = null, lease_token_hash = null,
-        last_error_code = null
-    where id = '<JOB_ID>' and status = 'failed';
-  ```
-  الدورة التالية تلتقطها وتستأنف من `current_step` نفسه — لا تُكرر خطوات
-  منجزة ولا تُنشأ مؤسسة/مستخدم ثانٍ (كل خطوة idempotent بقيود فريدة).
-- راقب `failed`, `next_retry_at`, `last_error_code` فقط؛ لا تسجل payload أو PII.
+1. حقن amount/currency/organization_id أو حقل مؤجل في Checkout يُرفض.
+2. Enterprise لا ينشئ فاتورة، والسعر الفعلي يأتي من الخطة الداخلية.
+3. callback مكرر ينشئ job واحدًا، وredirect منفرد لا ينشئ حسابًا.
+4. timeout بعد POST لميسر ينتقل للمصالحة ولا يعيد POST تلقائيًا.
+5. timeout لدعوة Auth أو البريد لا يؤدي إلى دعوة/رسالة ثانية تلقائيًا.
+6. حساب/مؤسسة/اشتراك واحد عند إعادة العامل.
+7. OAuth replay يفشل، والبريد يأتي من Google، وrefresh token لا يظهر خارج Vault.
+8. initial sync لا يُلتقط قبل تأكيد الحساب وحفظ الإعدادات.
+9. tenant A لا يقرأ/يكتب Profile/Integration/Storage لـtenant B.
+10. فشل AI لا يمنع الحساب المدفوع ولا خطوة التخطي.
 
-## 7. فحوص staging الإلزامية
-
-1. تعديل السعر/العملة/`organization_id` من المتصفح يُرفض.
-2. لا فاتورة قبل التحقق، ولا Checkout لخطة سعرها غير ذاتي.
-3. token منتهي/مستخدم، OAuth state replay، وemail mismatch تُرفض.
-4. callback مكرر ينشئ job واحدًا فقط، والعامل المكرر لا ينشئ owner أو اشتراكًا
-   ثانيًا.
-5. فشل Gmail يبقي الحالة `waiting_integration`؛ نجاح backend فقط يجعلها active.
-6. المؤسسة A لا تقرأ Profile/Integration/Storage للمؤسسة B.
-7. لا token/secret/PII في Edge logs أو `safe_payload` أو outbox غير الضروري.
-8. bucket يبقى خاصًا، وكل signed URL — إن استخدم إداريًا — قصير العمر.
-
-## 8. الفحص المحلي قبل التسليم
+## 9. الفحص المحلي قبل التسليم
 
 ```powershell
 .\venv\Scripts\python.exe -m compileall src dashboard scripts
@@ -257,15 +200,12 @@ venv\Scripts\python.exe scripts\run_onboarding_workers.py --once --component syn
 git diff --check
 ```
 
-هذه الأوامر محلية ولا تشغّل Streamlit أو pipeline أو watcher. لا تنشر أو تطبق
-أي Migration تلقائيًا نتيجة نجاحها.
+هذه الأوامر لا تشغّل Streamlit أو pipeline أو watcher، ولا تطبق SQL أو تنشر Edge.
 
-## 9. Rollback
+## 10. Rollback
 
 - أوقف endpoints العامة والـworkers أولًا.
-- لا تحذف منظمة أو مستخدمًا أنشئ بعد دفع موثوق؛ حوّل الحالة إلى suspended وراجع
-  يدويًا.
-- احتفظ بسجلات الدفع والأحداث للتدقيق.
+- لا تحذف مؤسسة أو مستخدمًا أنشئ بعد دفع موثوق؛ علّق الاشتراك وراجع يدويًا.
+- احتفظ بسجلات الدفع والأحداث للتدقيق دون raw payload أو PII زائد.
 - تراجع عن Edge deployment قبل أي SQL rollback.
-- SQL rollback لـ007 يحتاج Script منفصلًا مراجعًا بعد التأكد من عدم وجود بيانات؛
-  لا تستخدم DROP تلقائيًا في هذا المستودع.
+- Migration rollback يحتاج script منفصلًا ومراجعة بيانات؛ لا تستخدم DROP تلقائيًا.

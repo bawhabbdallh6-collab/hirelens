@@ -13,6 +13,10 @@ PUBLIC_ERROR_AR = {
     "ONBOARDING_DISABLED": "خدمة الاشتراك الذاتي غير مهيأة حاليًا.",
     "ONBOARDING_SERVICE_UNREACHABLE": "تعذر الوصول إلى خدمة الاشتراك. حاول لاحقًا.",
     "ONBOARDING_REQUEST_REJECTED": "تعذر إكمال الطلب. راجع البيانات وحاول مجددًا.",
+    "CHECKOUT_FIELD_NOT_ALLOWED": "يحتوي الطلب على حقل غير مسموح في Checkout.",
+    "CLIENT_TRUST_FIELD_FORBIDDEN": "تعذر قبول بيانات دفع أو صلاحيات من المتصفح.",
+    "LEGAL_ACCEPTANCE_REQUIRED": "يلزم قبول الوثائق القانونية وتأكيد التفويض.",
+    "LEGAL_VERSION_STALE": "تم تحديث إحدى الوثائق القانونية. راجعها ثم حاول مجددًا.",
     "PLAN_NOT_FOUND": "الباقة غير متاحة حاليًا.",
     "ENTERPRISE_CONTACT_SALES": "باقة المؤسسات تتطلب التواصل مع فريق المبيعات.",
     "EMAIL_VERIFICATION_REQUIRED": "تحقق من بريدك أولًا قبل إنشاء الفاتورة.",
@@ -23,6 +27,8 @@ PUBLIC_ERROR_AR = {
     "TURNSTILE_REQUIRED": "تعذر التحقق من طلب المتصفح. أعد تحميل الصفحة.",
     "INVOICE_CREATION_IN_PROGRESS": "جارٍ إنشاء الفاتورة. انتظر لحظات ثم حدّث الحالة.",
     "INVOICE_CREATION_RECONCILIATION_REQUIRED":
+        "تعذر تأكيد نتيجة إنشاء الفاتورة. تواصل مع الدعم قبل المحاولة مجددًا.",
+    "INVOICE_RECONCILIATION_REQUIRED":
         "تعذر تأكيد نتيجة إنشاء الفاتورة. تواصل مع الدعم قبل المحاولة مجددًا.",
 }
 

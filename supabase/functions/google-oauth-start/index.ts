@@ -59,5 +59,10 @@ Deno.serve((request) => edgeHandler(request, async (origin) => {
   if (String(created.status ?? "") !== "created") {
     throw new SafeError("OAUTH_STATE_CREATE_FAILED", 503);
   }
-  return jsonResponse({ authorization_url: await oauthAuthorizationUrl(state) }, 200, origin);
+  return jsonResponse({
+    authorization_url: await oauthAuthorizationUrl(state),
+    account_source: "google_oauth",
+    confirmation_required: true,
+    requested_scopes: GMAIL_SCOPES,
+  }, 200, origin);
 }));

@@ -47,15 +47,18 @@ JOB_STATUS_AR = {"open": "مفتوحة", "paused": "موقوفة", "closed": "م
 DISCLAIMER = "هذا التقرير مساعد لاتخاذ القرار، والقرار النهائي دائمًا لمسؤول التوظيف."
 CONFIDENTIAL_NOTICE = "سري — يحتوي بيانات شخصية. لا تشارك هذا الملف إلا مع المخولين."
 
-_FORMULA_PREFIXES = ("=", "+", "-", "@")
+# محارف بادئة خطيرة في Excel/CSV: صيغ (= + - @) + محارف تحكم تُفسَّر كبداية
+# صيغة بعد أن يقتطعها العميل (Tab / CR / LF). OWASP CSV Injection.
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
 def safe_excel_value(value):
-    """يحيّد Excel/CSV formula injection: نص يبدأ بـ = + - @ يُسبَق بـ ' كنص حرفي.
+    """يحيّد Excel/CSV formula injection: نص يبدأ بمحرف صيغة/تحكم يُسبَق بـ ' كنص حرفي.
 
+    يغطي = + - @ إضافةً إلى Tab وCR وLF (محارف بادئة قد تُفسَّر كصيغة).
     القيم غير النصية (أرقام، None) تُرجَع كما هي دون تغيير.
     """
-    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
+    if isinstance(value, str) and value[:1] in _FORMULA_PREFIXES:
         return "'" + value
     return value
 

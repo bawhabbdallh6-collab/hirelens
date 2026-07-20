@@ -23,6 +23,7 @@ import time
 import uuid as uuid_module
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
+from urllib.parse import quote
 
 import httpx
 
@@ -238,6 +239,9 @@ class SyncDispatcher:
                     provider_email=str(material.get("provider_email") or ""),
                     historical_import_days=int(
                         material.get("historical_import_days") or 30),
+                    inbox_label=str(material.get("inbox_label") or "INBOX"),
+                    attachment_policy=str(
+                        material.get("attachment_policy") or "pdf_docx"),
                     secret_material=str(material.get("secret_material") or ""),
                 )
                 if not isinstance(outcome, dict) or not outcome.get("ok"):
@@ -270,6 +274,8 @@ class SyncDispatcher:
 def gmail_bootstrap_executor(*, organization_id: str, integration_id: str,
                              provider_email: str,
                              historical_import_days: int,
+                             inbox_label: str = "INBOX",
+                             attachment_policy: str = "pdf_docx",
                              secret_material: str,
                              transport: Any = None,
                              client_id: str | None = None,
@@ -324,11 +330,26 @@ def gmail_bootstrap_executor(*, organization_id: str, integration_id: str,
     if len(access_token) < 20:
         return {"ok": False, "error_code": "OAUTH_REFRESH_FAILED"}
 
-    days = max(1, min(365, int(historical_import_days or 30)))
+    try:
+        days = int(historical_import_days)
+    except (TypeError, ValueError):
+        return {"ok": False, "error_code": "SYNC_PREFERENCES_INVALID"}
+    label = re.sub(r"\s+", " ", str(inbox_label or "INBOX")).strip()
+    policy = str(attachment_policy or "pdf_docx").strip().lower()
+    if days not in {7, 30, 90} or not 1 <= len(label) <= 80:
+        return {"ok": False, "error_code": "SYNC_PREFERENCES_INVALID"}
+    if policy not in {"all", "pdf_docx"}:
+        return {"ok": False, "error_code": "SYNC_PREFERENCES_INVALID"}
+    query_parts = ["has:attachment", f"newer_than:{days}d"]
+    query_parts.append("in:inbox" if label.upper() == "INBOX"
+                       else f'label:"{label}"')
+    if policy == "pdf_docx":
+        query_parts.append("{filename:pdf filename:docx}")
+    query = quote(" ".join(query_parts), safe="")
     try:
         inventory = _get(
             "https://gmail.googleapis.com/gmail/v1/users/me/messages"
-            f"?q=has%3Aattachment%20newer_than%3A{days}d&maxResults=500",
+            f"?q={query}&maxResults=500",
             {"Authorization": f"Bearer {access_token}",
              "Accept": "application/json"},
         )

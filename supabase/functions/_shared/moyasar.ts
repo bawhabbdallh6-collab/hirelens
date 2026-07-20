@@ -109,6 +109,8 @@ async function parseInvoice(response: Response): Promise<MoyasarInvoice> {
 }
 
 async function request(path: string, init: RequestInit): Promise<Response> {
+  const providerCreate = path.replace(/^\//, "") === "invoices" &&
+    String(init.method ?? "GET").toUpperCase() === "POST";
   let response: Response;
   try {
     response = await fetch(`${apiBase()}/${path.replace(/^\//, "")}`, {
@@ -122,13 +124,43 @@ async function request(path: string, init: RequestInit): Promise<Response> {
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
-    throw new SafeError("PAYMENT_PROVIDER_UNAVAILABLE", 503);
+    // A timeout/network error after POST starts has an unknowable outcome.
+    // Never classify it as retryable: a second POST could create a duplicate.
+    throw new SafeError(
+      providerCreate
+        ? "PAYMENT_PROVIDER_OUTCOME_UNKNOWN"
+        : "PAYMENT_PROVIDER_UNAVAILABLE",
+      503,
+    );
   }
   if (response.status === 401 || response.status === 403) {
     throw new SafeError("PAYMENT_PROVIDER_CONFIGURATION_INVALID", 503);
   }
-  if (!response.ok) throw new SafeError("PAYMENT_PROVIDER_REQUEST_FAILED", 502);
+  if (!response.ok) {
+    if (providerCreate &&
+        (response.status === 408 || response.status === 409 || response.status === 425 ||
+          response.status === 429 || response.status >= 500)) {
+      throw new SafeError("PAYMENT_PROVIDER_OUTCOME_UNKNOWN", 503);
+    }
+    throw new SafeError("PAYMENT_PROVIDER_REQUEST_FAILED", 502);
+  }
   return response;
+}
+
+export function assertHostedInvoiceReady(input: {
+  amountHalalas: number;
+  currency: string;
+}): void {
+  if (!Number.isSafeInteger(input.amountHalalas) || input.amountHalalas <= 0 ||
+      input.currency !== "SAR") {
+    throw new SafeError("INTERNAL_INVOICE_INVALID", 500);
+  }
+  // Resolve all local configuration before the database records that a
+  // provider POST started. A failure here is definitive and safely retryable.
+  authorization();
+  apiBase();
+  requireHttpsEnv("MOYASAR_ONBOARDING_CALLBACK_URL");
+  requireHttpsEnv("ONBOARDING_PAYMENT_RETURN_URL");
 }
 
 export async function createHostedInvoice(input: {
@@ -139,10 +171,7 @@ export async function createHostedInvoice(input: {
   reservationId: string;
   providerIdempotencyKey: string;
 }): Promise<MoyasarInvoice> {
-  if (!Number.isSafeInteger(input.amountHalalas) || input.amountHalalas <= 0 ||
-      input.currency !== "SAR") {
-    throw new SafeError("INTERNAL_INVOICE_INVALID", 500);
-  }
+  assertHostedInvoiceReady(input);
   const callbackUrl = requireHttpsEnv("MOYASAR_ONBOARDING_CALLBACK_URL");
   const successUrl = requireHttpsEnv("ONBOARDING_PAYMENT_RETURN_URL");
   const payload = {
@@ -156,11 +185,20 @@ export async function createHostedInvoice(input: {
       reservation_id: input.reservationId,
     },
   };
-  return await parseInvoice(await request("invoices", {
+  const response = await request("invoices", {
     method: "POST",
+    // Correlation/deduplication aid only. Correctness does not rely on Moyasar
+    // honoring this header; SQL's call_started state blocks automatic reposts.
     headers: { "Idempotency-Key": input.providerIdempotencyKey },
     body: JSON.stringify(payload),
-  }));
+  });
+  try {
+    return await parseInvoice(response);
+  } catch {
+    // A successful HTTP response with an unreadable body may already identify
+    // a created invoice at the provider. It requires reconciliation, not POST.
+    throw new SafeError("PAYMENT_PROVIDER_OUTCOME_UNKNOWN", 503);
+  }
 }
 
 export async function fetchInvoice(invoiceId: string): Promise<MoyasarInvoice> {

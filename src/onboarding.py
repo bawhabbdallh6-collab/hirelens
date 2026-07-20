@@ -11,6 +11,7 @@ Security invariants implemented here and enforced again server-side:
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -64,15 +65,23 @@ CR_DOCUMENT_MIME_TYPES = {
 # آلة الحالات — الانتقالات المسموحة فقط (حتمية وقابلة للتدقيق)
 # ============================================================
 ONBOARDING_STATUSES = frozenset({
-    "email_verification_pending", "email_verified", "invoice_created",
-    "paid", "provisioning", "account_created", "waiting_integration",
-    "active", "failed", "expired", "canceled",
+    # ``checkout_ready`` is the only state used by the simplified pre-payment
+    # journey.  The email-verification states remain readable for historical
+    # requests created before migration 009.
+    "checkout_ready", "email_verification_pending", "email_verified",
+    "invoice_created", "reconciliation_required", "paid", "provisioning",
+    "account_created", "waiting_integration", "active", "failed",
+    "expired", "canceled",
 })
 
 STATE_TRANSITIONS: dict[str, frozenset[str]] = {
+    "checkout_ready": frozenset({
+        "invoice_created", "reconciliation_required", "expired", "canceled",
+    }),
     "email_verification_pending": frozenset({"email_verified", "expired", "canceled"}),
     "email_verified": frozenset({"invoice_created", "expired", "canceled"}),
-    "invoice_created": frozenset({"paid", "expired", "canceled"}),
+    "invoice_created": frozenset({"paid", "reconciliation_required", "expired", "canceled"}),
+    "reconciliation_required": frozenset({"invoice_created", "expired", "canceled"}),
     "paid": frozenset({"provisioning", "failed"}),
     "provisioning": frozenset({"account_created", "failed"}),
     "account_created": frozenset({"waiting_integration", "failed"}),
@@ -112,9 +121,11 @@ def assert_transition(current: str, target: str) -> None:
 def progress_tracker(status: str) -> list[dict]:
     """Deterministic progress list for the status page — never fakes success."""
     completed_through = {
+        "checkout_ready": -1,
         "email_verification_pending": -1,
         "email_verified": -1,
         "invoice_created": -1,
+        "reconciliation_required": -1,
         "paid": 0,
         "provisioning": 0,
         "account_created": 2,
@@ -122,8 +133,10 @@ def progress_tracker(status: str) -> list[dict]:
         "active": 4,
     }.get(status, -1)
     current_index = {
+        "checkout_ready": 0,
         "email_verified": 0,
         "invoice_created": 0,
+        "reconciliation_required": 0,
         "paid": 1,
         "provisioning": 1,
         "account_created": 3,
@@ -254,6 +267,95 @@ _REQUIRED_ACCEPTANCES = (
     "terms_accepted", "privacy_accepted", "dpa_accepted",
     "authorized_signer_confirmed",
 )
+
+# The public Checkout deliberately has five identity/contact inputs.  Legal
+# confirmations are controls, not additional company-profile fields.  Keeping
+# this allow-list close to validation makes accidental reintroduction of the
+# old seven-step fields visible in tests and code review.
+CHECKOUT_PRIMARY_FIELDS = (
+    "legal_name_ar", "owner_full_name", "owner_email",
+    "owner_mobile_e164", "commercial_registration_number",
+)
+CHECKOUT_OPTIONAL_FIELDS = ("vat_number", "billing_email", "promo_code")
+CHECKOUT_DEFERRED_FIELDS = frozenset({
+    "legal_name_en", "industry", "company_size", "country_code", "city",
+    "billing_address", "website", "expected_monthly_cv_volume",
+    "backup_email", "owner_job_title", "integration_provider",
+    "integration_email", "inbox_label", "historical_import_days",
+    "cr_document", "cr_document_uploaded",
+})
+_CHECKOUT_ALLOWED_FIELDS = frozenset({
+    *CHECKOUT_PRIMARY_FIELDS, *CHECKOUT_OPTIONAL_FIELDS,
+    "accept_legal_documents", "authorized_signer_confirmed",
+    "terms_version_seen", "privacy_version_seen", "dpa_version_seen",
+})
+_CHECKOUT_TRUST_FIELDS = frozenset({
+    "amount", "amount_halalas", "currency", "price", "plan_id",
+    "organization_id", "owner_user_id", "payment_invoice_id", "status",
+})
+
+
+def validate_checkout_form(data: dict) -> dict:
+    """Validate the one-page pre-payment form without inventing deferred data.
+
+    ``billing_email`` intentionally remains ``None`` when omitted.  The trusted
+    server applies the owner-email fallback while reading the plan and price
+    from its own catalogue.  ``promo_code`` is UI-only for now and is never
+    included in the cleaned payload.
+    """
+    source = data if isinstance(data, dict) else {}
+    errors: dict[str, str] = {}
+
+    for key in source:
+        if key in _CHECKOUT_TRUST_FIELDS:
+            errors[key] = "CLIENT_TRUST_FIELD_FORBIDDEN"
+        elif key in CHECKOUT_DEFERRED_FIELDS:
+            errors[key] = "DEFERRED_FIELD_FORBIDDEN"
+        elif key not in _CHECKOUT_ALLOWED_FIELDS:
+            errors[key] = "CHECKOUT_FIELD_FORBIDDEN"
+
+    cleaned: dict[str, Any] = {
+        "legal_name_ar": _clean_text(
+            source.get("legal_name_ar"), min_length=2, max_length=160),
+        "owner_full_name": _clean_text(
+            source.get("owner_full_name"), min_length=2, max_length=120),
+        "owner_email": normalize_email(source.get("owner_email")),
+        "owner_mobile_e164": normalize_mobile_e164(
+            source.get("owner_mobile_e164")),
+        "commercial_registration_number": validate_cr_number(
+            source.get("commercial_registration_number")),
+        "vat_number": validate_vat_number(source.get("vat_number")) or None,
+        "billing_email": (
+            normalize_email(source.get("billing_email"))
+            if str(source.get("billing_email") or "").strip() else None
+        ),
+        "accept_legal_documents":
+            source.get("accept_legal_documents") is True,
+        "authorized_signer_confirmed":
+            source.get("authorized_signer_confirmed") is True,
+    }
+
+    for field in CHECKOUT_PRIMARY_FIELDS:
+        if not cleaned.get(field):
+            errors[field] = f"{field.upper()}_INVALID"
+    if str(source.get("vat_number") or "").strip() and not cleaned["vat_number"]:
+        errors["vat_number"] = "VAT_NUMBER_INVALID"
+    if str(source.get("billing_email") or "").strip() and not cleaned["billing_email"]:
+        errors["billing_email"] = "BILLING_EMAIL_INVALID"
+    if not cleaned["accept_legal_documents"]:
+        errors["accept_legal_documents"] = "ACCEPTANCE_REQUIRED"
+    if not cleaned["authorized_signer_confirmed"]:
+        errors["authorized_signer_confirmed"] = "ACCEPTANCE_REQUIRED"
+
+    version_pattern = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
+    for field in ("terms_version_seen", "privacy_version_seen", "dpa_version_seen"):
+        version = str(source.get(field) or "").strip()
+        if not version_pattern.fullmatch(version):
+            errors[field] = "LEGAL_VERSION_INVALID"
+        else:
+            cleaned[field] = version
+
+    return {"ok": not errors, "errors": errors, "cleaned": cleaned}
 
 
 def validate_onboarding_form(data: dict, *, cr_document_required: bool = False,
@@ -641,16 +743,13 @@ class OnboardingPublicClient:
 
     def create_onboarding(self, *, plan_code: str, form: dict,
                           idempotency_key: str,
-                          turnstile_token: str | None = None,
-                          document: dict | None = None) -> dict:
+                          turnstile_token: str | None = None) -> dict:
         # لا يُرسل أي سعر — plan_code فقط، والسعر يُقرأ من billing_plans خادميًا.
         payload = {
             "plan_code": str(plan_code or "").strip().lower(),
             "form": form,
             "turnstile_token": str(turnstile_token or "").strip() or None,
         }
-        if document:
-            payload["document"] = document
         return self._post("onboarding-create", payload,
                           idempotency_key=idempotency_key)
 
@@ -678,6 +777,29 @@ class OnboardingPublicClient:
             "integration_id": str(integration_id or "").strip(),
         }, access_token=access_token)
 
+    def confirm_google_oauth(self, *, access_token: str,
+                             integration_id: str) -> dict:
+        return self._post("google-oauth-confirm", {
+            "integration_id": str(integration_id or "").strip(),
+        }, access_token=access_token)
+
+    def upload_company_profile_document(
+            self, *, access_token: str, organization_id: str,
+            document: dict) -> dict:
+        raw = document.get("data") if isinstance(document, dict) else None
+        if not isinstance(raw, (bytes, bytearray)):
+            raise OnboardingError("CR_DOCUMENT_INVALID")
+        wire_document = {
+            "file_name": str(document.get("file_name") or "")[:200],
+            "mime_type": str(document.get("mime_type") or "")[:80],
+            "content_base64": base64.b64encode(bytes(raw)).decode("ascii"),
+            "sha256": str(document.get("sha256") or ""),
+        }
+        return self._post("company-profile-cr-upload", {
+            "organization_id": str(organization_id or "").strip(),
+            "document": wire_document,
+        }, access_token=access_token)
+
 
 def _parse_ts(value: Any) -> datetime | None:
     if isinstance(value, datetime):
@@ -703,6 +825,8 @@ __all__ = [
     "hash_token", "consume_one_time_token", "email_token_expiry",
     "oauth_state_expiry", "evaluate_oauth_email", "normalize_email",
     "normalize_mobile_e164", "validate_cr_number", "validate_vat_number",
+    "CHECKOUT_PRIMARY_FIELDS", "CHECKOUT_OPTIONAL_FIELDS",
+    "CHECKOUT_DEFERRED_FIELDS", "validate_checkout_form",
     "validate_onboarding_form", "validate_cr_document",
     "cr_document_temp_path", "cr_document_org_path", "storage_path_belongs_to",
     "sanitize_safe_payload", "notification_dedupe_key",

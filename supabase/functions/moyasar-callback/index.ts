@@ -28,6 +28,7 @@ Deno.serve((request) => edgeHandler(request, async () => {
   const invoice = await fetchInvoice(providerInvoiceId);
   const paidPayment = invoice.payments.find((payment) => payment.status === "paid");
   const onboardingId = String(internal.onboarding_id ?? "");
+  const reservationId = String(internal.reservation_id ?? "");
   const expectedAmount = Number(internal.amount_halalas);
   const expectedCurrency = String(internal.currency ?? "").toUpperCase();
   const verified = invoice.id === providerInvoiceId &&
@@ -35,6 +36,7 @@ Deno.serve((request) => edgeHandler(request, async () => {
     invoice.amount === expectedAmount &&
     invoice.currency === expectedCurrency &&
     invoice.metadata.onboarding_id === onboardingId &&
+    invoice.metadata.reservation_id === reservationId &&
     Boolean(paidPayment);
   const paymentId = paidPayment?.id ?? `unverified-${invoice.payload_hash.slice(0, 16)}`;
   const eventKey = `moyasar:onboarding:${providerInvoiceId}:${paymentId}`.slice(0, 200);

@@ -35,6 +35,7 @@ Deno.serve((request) => edgeHandler(request, async (origin) => {
       continue;
     }
     const notificationId = uuid(claimed.id, "NOTIFICATION_ID_INVALID");
+    let providerAccepted = false;
     try {
       // The outbox stores only routing data and non-sensitive identifiers.
       // Delivery-only PII is assembled by this lease-bound RPC and is never
@@ -58,6 +59,7 @@ Deno.serve((request) => edgeHandler(request, async (origin) => {
         recipient_email: String(claimed.recipient_email ?? ""),
         delivery_data: deliveryPayload as Record<string, unknown>,
       });
+      providerAccepted = true;
       const completed = await rpc<Record<string, unknown>>(service, RPC.completeNotification, {
         p_notification_id: notificationId,
         p_lease_token_hash: leaseHash,
@@ -67,11 +69,23 @@ Deno.serve((request) => edgeHandler(request, async (origin) => {
       sent += 1;
     } catch (error) {
       const safe = asSafeError(error);
-      await rpc(service, RPC.failNotification, {
-        p_notification_id: notificationId,
-        p_lease_token_hash: leaseHash,
-        p_error_code: safe.errorCode,
-      });
+      if (providerAccepted || safe.errorCode === "EMAIL_DELIVERY_OUTCOME_UNKNOWN") {
+        // Either the provider accepted the message and DB completion failed,
+        // or the provider outcome itself is unknowable. Never auto-retry.
+        await rpc(service, RPC.markNotificationReconciliation, {
+          p_notification_id: notificationId,
+          p_lease_token_hash: leaseHash,
+          p_error_code: providerAccepted
+            ? "EMAIL_COMPLETION_OUTCOME_UNKNOWN"
+            : safe.errorCode,
+        }).catch(() => null);
+      } else {
+        await rpc(service, RPC.failNotification, {
+          p_notification_id: notificationId,
+          p_lease_token_hash: leaseHash,
+          p_error_code: safe.errorCode,
+        }).catch(() => null);
+      }
       deferred += 1;
     }
   }

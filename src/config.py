@@ -24,6 +24,7 @@ _DASHBOARD_ENV_ALLOWLIST = frozenset({
     "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_ANON_KEY",
     "SUPABASE_STORAGE_BUCKET", "APP_ENV", "AUTH_PROVIDER",
     "INVITATION_EDGE_FUNCTION", "BILLING_EDGE_FUNCTION",
+    "LOCAL_CUSTOMER_DEMO_MODE",
     "DASHBOARD_USERNAME", "DASHBOARD_PASSWORD",
     "STRONG_MATCH_THRESHOLD", "DEBUG_DASHBOARD",
 })
@@ -90,6 +91,22 @@ SUPABASE_STORAGE_BUCKET = _get("SUPABASE_STORAGE_BUCKET", "cvs")
 # development (الافتراضي) | test | production — في production تُفرض قواعد أمان صارمة
 # عبر src/runtime_security.py (منع legacy، منع DEBUG_DASHBOARD، إلزام مفاتيح Supabase).
 APP_ENV = _get("APP_ENV", "development").strip().lower()
+
+# ===== وضع المعاينة المحلية لواجهة العميل (تطوير فقط) =====
+# يعرض الباقات ونموذج الاشتراك ورحلة الحالة محليًا بلا أي Backend.
+# ممنوع نهائيًا في production: التفعيل هناك يوقف التشغيل فورًا وبوضوح
+# (المنطق النقي في src/local_demo.py — resolve_demo_mode).
+def _resolve_local_demo_mode() -> bool:
+    enabled = _get("LOCAL_CUSTOMER_DEMO_MODE", "false").lower() in (
+        "1", "true", "yes", "on")
+    if enabled and APP_ENV == "production":
+        raise RuntimeError(
+            "LOCAL_CUSTOMER_DEMO_MODE=true مع APP_ENV=production غير مسموح — "
+            "وضع المعاينة المحلية للتطوير فقط. عطّل الإعداد ثم أعد التشغيل.")
+    return enabled
+
+
+LOCAL_CUSTOMER_DEMO_MODE = _resolve_local_demo_mode()
 
 # ===== المصادقة =====
 # supabase هو الوضع الافتراضي. legacy انتقال مؤقت للتطوير فقط — ممنوع في production.

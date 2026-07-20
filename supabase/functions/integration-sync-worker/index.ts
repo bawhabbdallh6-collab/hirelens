@@ -71,9 +71,21 @@ async function processOne(
     // المادة السرية تعيش في نطاق هذه الدالة فقط ولا تُمرر لأي سجل/حدث.
     const refreshToken = String(material.secret_material ?? "");
     const importDays = Number(material.historical_import_days ?? 30);
+    const inboxLabel = String(material.inbox_label ?? "").trim() || null;
+    const attachmentPolicy = String(material.attachment_policy ?? "all");
+    if (![7, 30, 90].includes(importDays) ||
+        !new Set(["all", "pdf_docx"]).has(attachmentPolicy)) {
+      throw new SafeError("GMAIL_SYNC_SETTINGS_INVALID", 400);
+    }
     const accessToken = await refreshGoogleAccessToken(refreshToken);
     const messagesFound = await countRecentAttachmentMessages(
-      accessToken, importDays);
+      accessToken,
+      importDays,
+      {
+        inboxLabel,
+        attachmentPolicy: attachmentPolicy as "all" | "pdf_docx",
+      },
+    );
 
     await rpc(service, RPC.completeIntegrationSync, {
       p_job_id: jobId,

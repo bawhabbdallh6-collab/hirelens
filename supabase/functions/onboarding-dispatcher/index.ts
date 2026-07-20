@@ -64,7 +64,8 @@ async function drainProvisioning(): Promise<WorkerSummary> {
   for (let index = 0; index < MAX_PROVISION_CALLS; index += 1) {
     const result = await invokeWorker("provision-customer", {});
     lastStatus = String(result.status ?? "unknown");
-    if (lastStatus === "none" || lastStatus.startsWith("worker_error")) break;
+    if (lastStatus === "none" || lastStatus === "idle" ||
+        lastStatus.startsWith("worker_error")) break;
     processed += 1;
     // waiting_integration/completed تعني أن المهمة الملتقطة انتهت لهذه الدورة.
   }
@@ -126,6 +127,12 @@ Deno.serve((request) => edgeHandler(request, async (origin) => {
       released_provisioning_jobs:
         Number(reconcile.released_provisioning_jobs ?? 0),
       released_notifications: Number(reconcile.released_notifications ?? 0),
+      owner_invites_reconciliation_required:
+        Number(reconcile.owner_invites_reconciliation_required ?? 0),
+      notifications_reconciliation_required:
+        Number(reconcile.notifications_reconciliation_required ?? 0),
+      invoices_reconciliation_required:
+        Number(reconcile.invoices_reconciliation_required ?? 0),
       released_sync_jobs: Number(reconcile.released_sync_jobs ?? 0),
     },
     provisioning,

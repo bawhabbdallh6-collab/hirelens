@@ -89,7 +89,9 @@ async function render(notification: ClaimedNotification): Promise<{ subject: str
           `مسؤول الحساب: ${safe(data.owner_full_name, 120)}`,
           `البريد: ${safe(data.owner_email, 254)}`,
           `الجوال: ${safe(data.owner_mobile_e164, 20)}`,
-          `بريد الربط: ${safe(data.integration_email, 254)}`,
+          data.integration_email
+            ? `بريد الربط: ${safe(data.integration_email, 254)}`
+            : "بريد الربط: يُحدد بعد OAuth",
           `حالة الربط: ${safe(data.integration_status, 30) || "pending"}`,
           `معرف المؤسسة: ${safe(data.organization_id, 40)}`,
           `وقت الدفع: ${safe(data.paid_at, 40)}`,
@@ -131,9 +133,18 @@ export async function sendNotification(notification: ClaimedNotification): Promi
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
-    throw new SafeError("EMAIL_PROVIDER_UNAVAILABLE", 503);
+    // The provider may have accepted the POST before the connection failed.
+    // Automatic retry could send a duplicate even with an unverified generic
+    // Idempotency-Key contract, so the outbox must enter reconciliation.
+    throw new SafeError("EMAIL_DELIVERY_OUTCOME_UNKNOWN", 503);
   }
-  if (!response.ok) throw new SafeError("EMAIL_SEND_FAILED", response.status >= 500 ? 503 : 502);
+  if (!response.ok) {
+    if (response.status === 408 || response.status === 409 || response.status === 425 ||
+        response.status === 429 || response.status >= 500) {
+      throw new SafeError("EMAIL_DELIVERY_OUTCOME_UNKNOWN", 503);
+    }
+    throw new SafeError("EMAIL_SEND_FAILED", 502);
+  }
   try {
     const data = await response.json() as Record<string, unknown>;
     const messageId = safe(data.id ?? data.message_id, 200);

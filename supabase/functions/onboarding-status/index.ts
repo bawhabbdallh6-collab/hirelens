@@ -21,17 +21,32 @@ Deno.serve((request) => edgeHandler(request, async (origin) => {
   if (!result) throw new SafeError("ONBOARDING_STATUS_NOT_FOUND", 404);
   const status = String(result.status ?? "");
   if (!/^[a-z_]{2,40}$/.test(status)) throw new SafeError("ONBOARDING_STATUS_UNAVAILABLE", 503);
+  const paymentConfirmed = [
+    "paid", "provisioning", "account_created", "waiting_integration", "active",
+  ].includes(status) || result.payment_confirmed === true;
+  const accountCreated = ["account_created", "waiting_integration", "active"].includes(status);
+  const gmailAccountConfirmed = result.gmail_account_confirmed === true;
+  const integrationStatus = String(result.integration_status ?? "not_connected").slice(0, 30);
+  const workspaceStatus = String(result.workspace_status ?? "waiting_payment").slice(0, 30);
   return jsonResponse({
     status,
     plan_name_ar: String(result.plan_name_ar ?? "").slice(0, 120),
+    workspace_status: /^[a-z_]{2,30}$/.test(workspaceStatus)
+      ? workspaceStatus
+      : "unavailable",
     integration_provider: String(result.integration_provider ?? "").slice(0, 30),
-    integration_status: String(result.integration_status ?? "pending").slice(0, 30),
-    email_verified: result.email_verified === true,
+    integration_status: integrationStatus,
+    email_verification_required: false,
     needs_manual_review: result.needs_manual_review === true,
-    payment_confirmed: ["paid", "provisioning", "account_created", "waiting_integration", "active"]
-      .includes(status),
-    account_created: ["account_created", "waiting_integration", "active"].includes(status),
-    integration_connected: status === "active",
+    payment_confirmed: paymentConfirmed,
+    account_created: accountCreated,
+    invite_sent: result.invite_sent === true,
+    gmail_connection_available: accountCreated,
+    profile_completion_available: accountCreated,
+    gmail_account_confirmed: gmailAccountConfirmed,
+    integration_connected: status === "active" &&
+      integrationStatus === "connected" && gmailAccountConfirmed,
     retryable: status === "failed",
+    reconciliation_required: status === "reconciliation_required",
   }, 200, origin);
 }));

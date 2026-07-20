@@ -15,32 +15,85 @@ async function ensureOwnerUser(
   job: Job,
   leaseHash: string,
 ): Promise<string> {
-  const resolved = await rpc<Record<string, unknown>>(service, RPC.resolveOwner, {
-    p_job_id: uuid(job.job_id, "PROVISIONING_JOB_INVALID"),
+  const jobId = uuid(job.job_id, "PROVISIONING_JOB_INVALID");
+  const resolveExisting = async (): Promise<string | null> => {
+    const resolved = await rpc<Record<string, unknown>>(service, RPC.resolveOwner, {
+      p_job_id: jobId,
+      p_lease_token_hash: leaseHash,
+    });
+    const value = String(resolved.owner_user_id ?? "");
+    return value ? uuid(value, "OWNER_USER_CREATE_FAILED") : null;
+  };
+  const existing = await resolveExisting();
+  if (existing) return existing;
+
+  // Complete deterministic/local validation before the durable send marker.
+  const email = normalizeEmail(job.owner_email);
+  const fullName = String(job.owner_full_name ?? "").trim().slice(0, 120);
+  if (fullName.length < 2) throw new SafeError("OWNER_PROFILE_INVALID", 500);
+  const activationRedirect = requireHttpsEnv("OWNER_ACTIVATION_REDIRECT_URL");
+
+  const reservation = await rpc<Record<string, unknown>>(service, RPC.reserveOwnerInvite, {
+    p_job_id: jobId,
     p_lease_token_hash: leaseHash,
   });
-  let userId = String(resolved.owner_user_id ?? "");
-  if (!userId) {
-    const email = normalizeEmail(job.owner_email);
-    const fullName = String(job.owner_full_name ?? "").trim().slice(0, 120);
-    if (fullName.length < 2) throw new SafeError("OWNER_PROFILE_INVALID", 500);
+  const reservationStatus = String(reservation.status ?? "");
+  if (new Set(["existing", "sent"]).has(reservationStatus)) {
+    const reservedUser = String(reservation.owner_user_id ?? "");
+    if (reservedUser) return uuid(reservedUser, "OWNER_USER_CREATE_FAILED");
+    const recovered = await resolveExisting();
+    if (recovered) return recovered;
+    throw new SafeError("OWNER_INVITE_STATE_INVALID", 503);
+  }
+  if (reservationStatus === "reconciliation_required") {
+    throw new SafeError("OWNER_INVITE_RECONCILIATION_REQUIRED", 503);
+  }
+  if (reservationStatus !== "send") {
+    throw new SafeError("OWNER_INVITE_NOT_RESERVED", 503);
+  }
+
+  let userId = "";
+  try {
     const { data, error } = await service.auth.admin.inviteUserByEmail(email, {
-      redirectTo: requireHttpsEnv("OWNER_ACTIVATION_REDIRECT_URL"),
+      redirectTo: activationRedirect,
       data: { full_name: fullName }, // Never role/organization authority.
     });
     if (!error && data.user?.id) userId = data.user.id;
-    if (!userId) {
-      // Crash/retry or an already registered verified user: resolve from the
-      // trusted, email-verified onboarding inside the database. Never accept a
-      // user id from the request or from user metadata.
-      const retried = await rpc<Record<string, unknown>>(service, RPC.resolveOwner, {
-        p_job_id: uuid(job.job_id, "PROVISIONING_JOB_INVALID"),
-        p_lease_token_hash: leaseHash,
-      });
-      userId = String(retried.owner_user_id ?? "");
-    }
+  } catch {
+    // The provider-side outcome is intentionally resolved below; never retry
+    // the invite POST automatically.
   }
-  return uuid(userId, "OWNER_USER_CREATE_FAILED");
+  if (!userId) userId = await resolveExisting() ?? "";
+  if (!userId) {
+    await rpc(service, RPC.markOwnerInviteReconciliation, {
+      p_job_id: jobId,
+      p_lease_token_hash: leaseHash,
+      p_error_code: "OWNER_INVITE_OUTCOME_UNKNOWN",
+    }).catch(() => null);
+    throw new SafeError("OWNER_INVITE_RECONCILIATION_REQUIRED", 503);
+  }
+
+  const normalizedUserId = uuid(userId, "OWNER_USER_CREATE_FAILED");
+  const completeArgs = {
+    p_job_id: jobId,
+    p_lease_token_hash: leaseHash,
+    p_owner_user_id: normalizedUserId,
+  };
+  const completed = await rpc<Record<string, unknown>>(
+    service, RPC.completeOwnerInvite, completeArgs,
+  ).catch(() => rpc<Record<string, unknown>>(
+    service, RPC.completeOwnerInvite, completeArgs,
+  )).catch(() => null);
+  if (!completed ||
+      !new Set(["completed", "existing", "sent"]).has(String(completed.status ?? ""))) {
+    await rpc(service, RPC.markOwnerInviteReconciliation, {
+      p_job_id: jobId,
+      p_lease_token_hash: leaseHash,
+      p_error_code: "OWNER_INVITE_COMPLETION_UNKNOWN",
+    }).catch(() => null);
+    throw new SafeError("OWNER_INVITE_RECONCILIATION_REQUIRED", 503);
+  }
+  return normalizedUserId;
 }
 
 Deno.serve((request) => edgeHandler(request, async (origin) => {

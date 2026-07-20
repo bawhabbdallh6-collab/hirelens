@@ -7,6 +7,7 @@ from pathlib import Path
 import fitz  # PyMuPDF
 
 import config
+import file_security
 
 
 class ExtractionError(Exception):
@@ -25,25 +26,40 @@ def _ocr_available() -> bool:
 
 def _pdf_text(data: bytes, max_pages: int | None = None) -> str:
     with fitz.open(stream=data, filetype="pdf") as doc:
-        page_count = len(doc) if max_pages is None else min(len(doc), max_pages)
+        # سقف صلب لعدد الصفحات مهما بلغ حجم المستند (مقاومة استنزاف).
+        hard_cap = file_security.PDF_MAX_PAGES
+        page_count = min(len(doc), hard_cap) if max_pages is None else min(
+            len(doc), max_pages, hard_cap)
         return "\n".join(doc[page_number].get_text() for page_number in range(page_count))
 
 
 def _pdf_ocr(data: bytes, max_pages: int = 5) -> str:
-    """OCR بسيط وآمن: يُستخدم فقط إذا كان Tesseract مثبتًا والنص العادي شبه فارغ."""
+    """OCR بسيط وآمن: يُستخدم فقط إذا كان Tesseract مثبتًا والنص العادي شبه فارغ.
+
+    يتخطى أي صفحة تتجاوز حد مساحة الرسم (قنبلة أبعاد) بدل إسقاط الاستخراج كله.
+    """
     import pytesseract
     from PIL import Image
 
+    dpi = 200
+    scale = dpi / 72.0
     parts = []
     with fitz.open(stream=data, filetype="pdf") as doc:
         for page in list(doc)[:max_pages]:
-            pix = page.get_pixmap(dpi=200)
+            try:
+                rect = page.rect
+                file_security.assert_safe_render_area(rect.width, rect.height, scale)
+            except file_security.FileSecurityError:
+                continue  # تخطِّ الصفحة العملاقة بأمان
+            pix = page.get_pixmap(dpi=dpi)
             img = Image.open(io.BytesIO(pix.tobytes("png")))
             parts.append(pytesseract.image_to_string(img, lang="ara+eng"))
     return "\n".join(parts)
 
 
 def _docx_text(data: bytes) -> str:
+    # فحص بنية الأرشيف ضد قنابل فك الضغط قبل تسليمه لـ python-docx.
+    file_security.assert_safe_docx(data)
     from docx import Document
 
     doc = Document(io.BytesIO(data))

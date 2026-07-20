@@ -1,90 +1,78 @@
-# قائمة أمان Self-Service Onboarding
+# قائمة أمان Checkout والاشتراك الذاتي
 
-لا يُفعل الإنتاج قبل مراجعة كل بند على بيئة staging مع مفاتيح تجريبية.
+لا يُفعّل هذا التصميم في الإنتاج قبل تطبيق Migration 009 ونشر Edge Functions
+واختبار الرحلة كاملة على staging بمفاتيح اختبارية.
 
-## حدود الثقة
+## حدود الثقة والـCheckout
 
-- [ ] لا يحتوي Streamlit على service role أو Moyasar secret أو Google client secret.
-- [ ] مفاتيح Edge السرية في Supabase Secrets فقط، وليست في Git أو `.env` المشترك.
-- [ ] كل Endpoint عام عليه rate limit، حدود body، allow-list حقول، وأخطاء عامة.
-- [ ] Turnstile مفعّل كشرط في production (`ONBOARDING_TURNSTILE_REQUIRED=true`).
-- [ ] لا يؤخذ `organization_id` أو مبلغ أو عملة أو status من العميل كمصدر حقيقة.
-- [ ] السعر والحدود واشتراط المستند تقرأ من `billing_plans` داخليًا.
-
-## البريد والتوكنات
-
-- [ ] email verification token غير قابل للتخمين ومشتق بـHMAC، ويُخزن hash فقط،
-  بمهلة واستخدام واحد.
-- [ ] status proof منفصل، hash فقط، ولا يكفي `public_reference` وحده.
-- [ ] OAuth state عشوائي، hash فقط، tenant/user/integration-bound، استخدام واحد.
-- [ ] لا raw token في `customer_onboarding`, events, outbox, logs أو query diagnostics.
-- [ ] دعوة Supabase ترسل رابط تعيين كلمة المرور؛ لا كلمة مرور مولدة أو مرسلة.
+- [ ] تعرض الواجهة خمسة حقول رئيسية فقط قبل الدفع، مع VAT وبريد الفاتورة اختياريين.
+- [ ] لا Password أو Gmail أو `integration_email` أو مستند سجل تجاري قبل الدفع.
+- [ ] `onboarding-create` يرفض `amount` و`currency` و`organization_id` وأي حقل مؤجل أو مجهول.
+- [ ] السعر والعملة والخطة تقرأ خادميًا من `billing_plans`، وEnterprise لا تفتح دفعًا ذاتيًا.
+- [ ] بريد الفاتورة الفارغ يستخدم `owner_email` خادميًا؛ لا تستخدم قيم وهمية للحقول المؤجلة.
+- [ ] أوقات القبول وإصدارات المستندات القانونية مصدرها الخادم.
+- [ ] endpoints العامة عليها body limits وfield allow-list وrate limit وTurnstile في production.
+- [ ] Streamlit لا يحمل service role أو سر ميسر أو Google client secret.
 
 ## الدفع
 
-- [ ] لا تنشأ فاتورة قبل `email_verified`.
-- [ ] Enterprise يعرض المبيعات ولا يفتح Checkout.
-- [ ] claim إنشاء الفاتورة يمنع التنفيذ المتوازي والمكرر.
-- [ ] الحالة الغامضة لا تعيد إنشاء فاتورة؛ تنتقل إلى reconciliation.
-- [ ] callback يعيد جلب الفاتورة من Moyasar بالمفتاح السري.
-- [ ] `provider_invoice_id`, amount, currency, paid payment وinvoice binding متطابقة.
-- [ ] redirect لا يكتب DB ولا ينشئ user/org/subscription.
-- [ ] callback يسجل الدفع ويجهز job فقط؛ لا ينفذ provisioning داخله.
+- [ ] claim الفاتورة ذري، ويسجل `call_started` قبل POST إلى ميسر.
+- [ ] الطلب المكرر يعيد الفاتورة المفتوحة نفسها ولا ينشئ فاتورة ثانية.
+- [ ] النتيجة الخارجية الغامضة تنتقل إلى `reconciliation_required` ولا تعاد تلقائيًا.
+- [ ] callback يجلب الفاتورة Server-to-Server ويتحقق من provider id والمبلغ والعملة والحجز.
+- [ ] redirect وصفحة الحالة لا تكتبان حالة دفع ولا تنشئان user/org/subscription.
+- [ ] callback الموثوق يجهز `provisioning_job` ولا ينفذ Provisioning داخله.
 
-## Provisioning والعزل
+## إنشاء الحساب والدعوة والإشعارات
 
-- [ ] `hirelens_prepare_customer_provisioning` يقبل `onboarding_id` فقط.
-- [ ] طلب واحد لا يمكنه إنشاء أكثر من job/org/owner/subscription.
-- [ ] القفل atomic وله expiry، وretry محدود مع `next_retry_at`.
-- [ ] الفشل يستأنف `current_step` ولا يعيد الخطوات الناجحة.
-- [ ] المالك ينشأ عبر Admin API من worker فقط.
-- [ ] كل بيانات العميل بعد الإنشاء تحمل `organization_id` موثوقًا.
-- [ ] `organization_integrations` لا يقبل كتابة مباشرة من authenticated.
-- [ ] Owner/Admin فقط يرى metadata؛ `vault_secret_id` محجوب عن العميل.
-- [ ] provisioning/outbox/events الحساسة service-only.
-- [ ] اختبارات RLS تثبت أن المؤسسة A لا ترى B.
+- [ ] لا ينشأ الحساب أو المؤسسة قبل `paid` الموثوقة.
+- [ ] job/org/owner/membership/subscription تنشأ مرة واحدة بقيود فريدة.
+- [ ] Supabase Auth Invite بلا كلمة مرور، وله حجز دائم وإتمام مؤكد.
+- [ ] نتيجة دعوة أو إرسال بريد غامضة تُحجر للمصالحة ولا يعاد الإرسال تلقائيًا.
+- [ ] retries محدودة وتستأنف `current_step` ولا تعيد الخطوات الناجحة.
+- [ ] logs/events تحفظ codes وshort ids فقط، بلا raw provider payload أو tokens أو PII غير لازمة.
 
 ## Gmail وVault
 
-- [ ] scope هو `gmail.modify` فقط لأنه الأقل الذي يحقق القراءة وCV labels في
-  `gmail_client.py` الحالي؛ لا `compose` أو `send` أو صلاحيات أوسع.
-- [ ] code exchange واختبار Gmail يتمان من الخادم.
-- [ ] البريد المفوض يطابق `integration_email` أو يتوقف للتأكيد.
-- [ ] refresh token يخزن في Vault بتشفير، والجدول العام يحتفظ UUID فقط.
-- [ ] صلاحيات `vault.decrypted_secrets` لا تمنح لـanon/authenticated.
-- [ ] فشل Gmail يبقي الطلب `waiting_integration` ولا يدعي نشاطًا.
-- [ ] المزامنة تمنع عند subscription suspended أو integration غير connected.
-- [ ] نجاح OAuth يُنشئ `integration_sync_jobs` واحدة قابلة للاستهلاك؛ event
-  وحده لا يُعد تشغيلًا للمزامنة.
+- [ ] OAuth لا يبدأ إلا لمستخدم مسجل Owner/Admin مع AAL2 وعضوية tenant صحيحة.
+- [ ] البريد المربوط مصدره Google OAuth، وليس Checkout أو query parameter.
+- [ ] refresh token يحفظ في Vault فقط؛ الجداول والواجهة لا تعرض `vault_secret_id` أو token.
+- [ ] callback يؤدي إلى `confirmation_required`؛ لا يدعي الاتصال النهائي.
+- [ ] المستخدم يؤكد حساب Google ثم يحفظ label و7/30/90 وسياسة `pdf_docx` أو `all`.
+- [ ] initial sync لا يُجدول ولا يصبح claimable قبل التأكيد وحفظ الإعدادات.
+- [ ] الاشتراك غير النشط أو التكامل غير المتصل يمنع المزامنة.
+- [ ] scope هو `gmail.modify` فقط؛ لا `mail.google.com` ولا compose/send.
 
-## Storage والملفات
+## البيانات المؤجلة والمستند وAI
 
-- [ ] bucket `hirelens-onboarding-private` خاص (`public=false`) والاسم مطابق
-  بين Migration وEdge secret.
-- [ ] PDF/JPG/PNG فقط مع تحقق extension + MIME + magic bytes + <=10MB.
-- [ ] اسم الملف الأصلي لا يستخدم في المسار ولا السجلات.
-- [ ] SHA-256 يحسب في الخادم ويطابق المرسل إن وجد.
-- [ ] المسار المؤقت يبدأ `onboarding/{onboarding_id}/...`.
-- [ ] المسار النهائي يبدأ `organizations/{organization_id}/onboarding/...`.
-- [ ] لا signed URL طويل العمر ولا public URL.
+- [ ] استكمال الملف اختياري بعد الدفع، ولا يمنع الدخول أو يوقف الاشتراك.
+- [ ] حفظ الملف يتم عبر RPC مستخدم مصادق، مع Owner/Admin وAAL2 وtenant check.
+- [ ] PDF/JPG/PNG فقط، <=10MB، مع extension + MIME + magic bytes + SHA-256 خادمي.
+- [ ] bucket خاص، والمسار tenant-scoped ولا يستخدم filename الأصلي، ولا يعاد URL أو path للعميل.
+- [ ] AI لا يعمل إلا بطلب صريح، ويعرض اقتراحات للمراجعة قبل التطبيق.
+- [ ] AI لا يملك service role ولا ينشئ حسابًا أو اشتراكًا ولا يدعي تحققًا حكوميًا.
+- [ ] فشل AI غير حاجب للحساب المدفوع أو حفظ البيانات يدويًا.
 
-## السجلات والإشعارات وAI
+## الجلسة والعزل
 
-- [ ] logs تحتوي request id/error code/short ids فقط؛ لا PII أو payload خام.
-- [ ] DB يرفض مفاتيح token/password/card/secret داخل safe JSON recursively.
-- [ ] outbox له dedupe، claim، retry محدود، ولا يخزن روابط سرية.
-- [ ] رسالة العميل لا تحتوي كلمة مرور أو access/refresh/OAuth token؛ رموز
-  التحقق والمتابعة المخصصة للعميل هي Bearer proofs محدودة الغرض ولا تُخزن
-  خامًا في قاعدة البيانات أو outbox.
-- [ ] البريد الداخلي لا يحتوي card/provider payload/secrets.
-- [ ] AI اختياري واقتراحي فقط، بلا DB/service role/secret capabilities.
-- [ ] فشل أو انخفاض ثقة AI يسجل warning ولا يوقف عميلًا مدفوعًا.
+- [ ] status lookup يتطلب reference وproof مستقلًا؛ لا يكفي reference وحده.
+- [ ] Owner/Admin فقط يرى metadata التكامل، ولا كتابة مباشرة على جدول integrations.
+- [ ] كل RPC مصادق يتحقق من AAL2 وعضوية المؤسسة والدور والنشاط.
+- [ ] tenant A لا يقرأ أو يكتب Profile/Integration/Storage لـtenant B.
+- [ ] بيانات Checkout والملفات المؤقتة تمسح عند logout أو تغير المستخدم/المؤسسة.
+
+## Local Demo
+
+- [ ] Demo يعمل من ذاكرة محلية فقط ولا يستورد عميل Supabase أو HTTP أو Moyasar أو Google.
+- [ ] Enterprise غير قابل للدفع والسعر يأتي من كتالوج Demo الداخلي.
+- [ ] `LOCAL_CUSTOMER_DEMO_MODE=true` مع `APP_ENV=production` يفشل مغلقًا.
+- [ ] لا تحفظ bytes المستند في session state؛ metadata الآمنة فقط في المحاكاة.
 
 ## ما قبل الإطلاق
 
-- [ ] راجع migration 007 يدويًا ولا تطبقها آليًا.
-- [ ] شغّل كل الاختبارات المحلية بلا اتصالات حقيقية.
-- [ ] اختبر callback مكرر وworker مكرر وOAuth state replay على staging.
-- [ ] دوّر مفاتيح الاختبار قبل الإنتاج.
-- [ ] راجع URLs المسموحة وredirects وCORS وTurnstile.
-- [ ] راقب outbox/jobs الفاشلة دون طباعة PII.
+- [ ] راجع migrations 007 ثم 008 ثم 009 يدويًا؛ لا تعدل 001–008.
+- [ ] شغّل compileall وجميع اختبارات `scripts/test_*.py` وفحص الجاهزية محليًا.
+- [ ] اختبر على staging: callback مكرر، Moyasar timeout، invite timeout، mail timeout، OAuth replay.
+- [ ] اختبر عدم بدء initial sync قبل confirmation/preferences.
+- [ ] راجع CORS والـredirect allow-lists وTurnstile وprivate bucket وVault grants.
+- [ ] راقب `reconciliation_required` وjobs الفاشلة باستخدام codes فقط، بلا PII.

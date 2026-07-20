@@ -38,7 +38,7 @@ CORE_MODULES = [
     "config", "runtime_security", "rbac", "auth_client", "storage",
     "ingestion_lock", "job_validation", "file_security", "safe_log",
     "matcher", "cv_detect", "extract_text", "onboarding", "onboarding_ai",
-    "provisioning", "integration_secrets",
+    "provisioning", "integration_secrets", "local_demo",
 ]
 
 RUN_SCRIPTS = [
@@ -57,7 +57,9 @@ ONBOARDING_EDGE_FUNCTIONS = [
     "onboarding-create", "onboarding-verify-email",
     "onboarding-create-invoice", "onboarding-status", "onboarding-plans",
     "moyasar-callback", "provision-customer", "google-oauth-start",
-    "google-oauth-callback", "notification-worker",
+    "google-oauth-callback", "google-oauth-confirm",
+    "company-profile-cr-upload", "notification-worker",
+    "integration-sync-worker", "onboarding-dispatcher",
 ]
 
 _JWT_LIKE = re.compile(r"eyJ[A-Za-z0-9_-]{20,}")
@@ -289,6 +291,22 @@ def run_readiness(project_root: Path, env_values: dict,
     migration_007 = project_root / "migrations" / "007_add_self_service_onboarding.sql"
     add(PASS if migration_007.exists() else FAIL,
         "وجود migration 007 onboarding")
+    migration_008 = project_root / "migrations" / "008_add_worker_automation.sql"
+    add(PASS if migration_008.exists() else FAIL,
+        "وجود migration 008 worker automation")
+    migration_009 = project_root / "migrations" / "009_simplify_customer_checkout.sql"
+    add(PASS if migration_009.exists() else FAIL,
+        "وجود migration 009 simplified checkout")
+    migration_009_text = (migration_009.read_text(
+        encoding="utf-8", errors="replace") if migration_009.exists() else "")
+    simplified_contract = (
+        "checkout_ready" in migration_009_text
+        and "hirelens_create_customer_onboarding" in migration_009_text
+        and "hirelens_update_gmail_sync_preferences" in migration_009_text
+        and "hirelens_complete_company_profile" in migration_009_text
+    )
+    add(PASS if simplified_contract else FAIL,
+        "عقود Checkout المختصر وما بعد الدفع في migration 009")
 
     # 18) كل اسم إعداد تطلبه Edge موثق دون قراءة أي قيمة فعلية. هذا يمنع
     # نشر Function تفشل بسبب Secret جديد غير مذكور في Runbook.

@@ -391,8 +391,13 @@ class AIAndSecretBoundaryTests(unittest.TestCase):
 class StaticSecurityArchitectureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.sql = (ROOT / "migrations" / "007_add_self_service_onboarding.sql").read_text(
+        cls.sql_007 = (ROOT / "migrations" / "007_add_self_service_onboarding.sql").read_text(
             encoding="utf-8").lower()
+        cls.sql_008 = (ROOT / "migrations" / "008_add_worker_automation.sql").read_text(
+            encoding="utf-8").lower()
+        cls.sql_009 = (ROOT / "migrations" / "009_simplify_customer_checkout.sql").read_text(
+            encoding="utf-8").lower()
+        cls.sql = "\n".join((cls.sql_007, cls.sql_008, cls.sql_009))
         cls.edge_files = list((ROOT / "supabase" / "functions").rglob("*.ts"))
         cls.edge = "\n".join(path.read_text(encoding="utf-8") for path in cls.edge_files)
         cls.edge_lower = cls.edge.lower()
@@ -466,7 +471,9 @@ class StaticSecurityArchitectureTests(unittest.TestCase):
             "onboarding-create", "onboarding-verify-email",
             "onboarding-create-invoice", "onboarding-status", "onboarding-plans",
             "moyasar-callback", "provision-customer", "google-oauth-start",
-            "google-oauth-callback", "notification-worker",
+            "google-oauth-callback", "google-oauth-confirm",
+            "company-profile-cr-upload", "notification-worker",
+            "integration-sync-worker", "onboarding-dispatcher",
         }
         found = {path.parent.name for path in self.edge_files if path.name == "index.ts"}
         self.assertTrue(required <= found, required - found)
@@ -534,8 +541,8 @@ class StaticSecurityArchitectureTests(unittest.TestCase):
         for event in ("email", "invoice", "provision", "oauth"):
             self.assertIn(event, self.edge_lower + self.sql)
 
-    def test_55_migrations_001_to_006_are_not_modified_by_007(self):
-        protected = [f"migrations/00{number}_" for number in range(1, 7)]
+    def test_55_migrations_001_to_008_are_not_modified_by_009(self):
+        protected = [f"migrations/00{number}_" for number in range(1, 9)]
         result = subprocess.run(
             ["git", "status", "--porcelain", "--", "migrations"],
             cwd=str(ROOT), capture_output=True, text=True, timeout=30,
@@ -546,13 +553,19 @@ class StaticSecurityArchitectureTests(unittest.TestCase):
                           for prefix in protected)]
         self.assertEqual(changed, [], changed)
 
-    def test_56_required_cr_document_is_enforced_server_side(self):
-        self.assertIn("selected_plan.requires_cr_document", self.sql)
-        self.assertIn("cr_document_required", self.sql)
+    def test_56_cr_document_is_deferred_until_authenticated_profile(self):
         create_source = (ROOT / "supabase" / "functions" /
                          "onboarding-create" / "index.ts").read_text(
                              encoding="utf-8").lower()
-        self.assertIn("validatedocument", create_source)
+        upload_source = (ROOT / "supabase" / "functions" /
+                         "company-profile-cr-upload" / "index.ts").read_text(
+                             encoding="utf-8").lower()
+        self.assertNotIn("validatedocument", create_source)
+        self.assertIn('"document"', create_source)
+        self.assertIn("prepay_document_not_allowed", self.sql_009)
+        self.assertIn("validatedocument", upload_source)
+        self.assertIn("requireaal2user", upload_source)
+        self.assertIn("hirelens_attach_organization_cr_document", self.sql_009)
 
     def test_57_legal_versions_and_times_are_server_owned(self):
         create_source = (ROOT / "supabase" / "functions" /
@@ -561,10 +574,12 @@ class StaticSecurityArchitectureTests(unittest.TestCase):
         for name in ("ONBOARDING_TERMS_VERSION", "ONBOARDING_PRIVACY_VERSION",
                      "ONBOARDING_DPA_VERSION"):
             self.assertIn(name, create_source)
-        self.assertIn("terms_accepted_at: acceptedAt", create_source)
+        self.assertNotIn("acceptedAt", create_source)
         for field in ("terms_version_seen", "privacy_version_seen",
                       "dpa_version_seen"):
             self.assertIn(field, create_source)
+        for version in ("terms_version", "privacy_version", "dpa_version"):
+            self.assertIn(f"p_form ->> '{version}', now()", self.sql_009)
         plans_source = (ROOT / "supabase" / "functions" /
                         "onboarding-plans" / "index.ts").read_text(
                             encoding="utf-8")
@@ -605,7 +620,12 @@ class StaticSecurityArchitectureTests(unittest.TestCase):
         self.assertNotIn("owner_invite", provisioning.PROVISIONING_STEPS)
         self.assertEqual(provisioning.MAX_PROVISIONING_ATTEMPTS, 5)
         self.assertIn("attempts >= 5", self.sql)
-        self.assertNotIn("owner_invite", self.sql + self.edge_lower)
+        # The logical worker step remains ``owner_user``. Migration 009 adds a
+        # durable external-call guard around the Auth invite without changing
+        # the resumable step list.
+        self.assertIn("hirelens_reserve_owner_invite", self.sql_009)
+        self.assertIn("hirelens_complete_owner_invite", self.sql_009)
+        self.assertIn("owner_invite_outcome_unknown", self.sql_009)
 
     def test_63_vault_payload_and_name_are_tenant_scoped(self):
         self.assertIn("'refresh_token', p_refresh_token", self.sql)
@@ -621,7 +641,12 @@ class StaticSecurityArchitectureTests(unittest.TestCase):
     def test_65_oauth_query_result_cannot_fake_connected_ui(self):
         page = (ROOT / "dashboard" / "connect_email_page.py").read_text(
             encoding="utf-8")
-        self.assertIn('outcome == "connected" and status == "connected"', page)
+        self.assertIn('outcome == "connected" and status in {"confirmation_required", "preferences_required"}', page)
+        self.assertIn('if status == "confirmation_required"', page)
+        self.assertIn('if status in {"preferences_required", "connected"}', page)
+        self.assertIn("hirelens_update_gmail_sync_preferences", page)
+        self.assertIn("account_confirmed_at", self.sql_009)
+        self.assertIn("gmail_preferences_confirmed_at", self.sql_009)
 
     def test_66_moyasar_hosted_url_is_allowlisted(self):
         source = (ROOT / "supabase" / "functions" /

@@ -29,6 +29,14 @@ verify_jwt = false
 [functions.google-oauth-start]
 verify_jwt = true
 
+# Authenticated AAL2 owner/admin confirms the Google account obtained by OAuth.
+# The browser does not supply an email and the response does not expose it.
+[functions.google-oauth-confirm]
+verify_jwt = true
+
+[functions.company-profile-cr-upload]
+verify_jwt = true
+
 # Trusted background workers use a dedicated, high-entropy bearer capability
 # checked in constant time by the function. The scheduler never receives the
 # Supabase service-role key, and the service-role key remains runtime-internal.
@@ -36,4 +44,10 @@ verify_jwt = true
 verify_jwt = false
 
 [functions.notification-worker]
+verify_jwt = false
+
+[functions.integration-sync-worker]
+verify_jwt = false
+
+[functions.onboarding-dispatcher]
 verify_jwt = false

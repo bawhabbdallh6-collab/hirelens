@@ -28,7 +28,10 @@ Deno.serve((request) => edgeHandler(request, async (origin) => {
       billing_interval: String(item.billing_interval ?? "").slice(0, 20),
       cv_limit: item.cv_limit === null ? null : Number(item.cv_limit),
       user_limit: item.user_limit === null ? null : Number(item.user_limit),
-      requires_cr_document: item.requires_cr_document === true,
+      // Migration 009 defers an optional CR upload until after payment. It is
+      // never a checkout gate, even if a legacy plan row carried the old flag.
+      requires_cr_document: false,
+      profile_document_optional: true,
       self_service: price !== null,
     };
   });

@@ -9,7 +9,7 @@ import {
   testGmailConnection,
 } from "../_shared/google.ts";
 import { assertMethod, edgeHandler } from "../_shared/http.ts";
-import { normalizeEmail, proofToken, uuid } from "../_shared/validation.ts";
+import { proofToken, uuid } from "../_shared/validation.ts";
 
 function redirect(status: "connected" | "error"): Response {
   const url = new URL(requireHttpsEnv("CONNECT_EMAIL_RETURN_URL"));
@@ -67,17 +67,8 @@ Deno.serve((request) => edgeHandler(request, async () => {
     refreshToken = tokens.refreshToken;
     grantedScopes = tokens.scopes;
     authorizedEmail = await testGmailConnection(accessToken);
-    const expectedEmail = normalizeEmail(claimed.integration_email);
-    if (authorizedEmail !== expectedEmail) {
-      await revokeGoogleTokenBestEffort(accessToken);
-      await revokeGoogleTokenBestEffort(refreshToken);
-      await rpc(service, RPC.failGoogleIntegration, {
-        p_state_id: stateId,
-        p_integration_id: integrationId,
-        p_error_code: "OAUTH_EMAIL_MISMATCH",
-      });
-      return redirect("error");
-    }
+    // The connected account is authoritative only when returned by Google's
+    // authenticated profile endpoint. Checkout never supplies or predicts it.
     // Raw refresh token crosses only this service-role RPC and is written by
     // the SQL function directly to Vault. It is never inserted into a public
     // table, returned to the browser, or included in logs/events.

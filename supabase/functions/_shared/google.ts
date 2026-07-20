@@ -120,10 +120,22 @@ export async function refreshGoogleAccessToken(
 export async function countRecentAttachmentMessages(
   accessToken: string,
   historicalImportDays: number,
+  options: { inboxLabel?: string | null; attachmentPolicy?: "all" | "pdf_docx" } = {},
 ): Promise<number> {
   // جرد آمن: عدد الرسائل ذات المرفقات فقط — لا محتوى ولا عناوين تُقرأ هنا.
   const days = Math.max(0, Math.min(365, Math.trunc(historicalImportDays)));
-  const query = encodeURIComponent(`has:attachment newer_than:${days || 1}d`);
+  const label = String(options.inboxLabel ?? "").trim();
+  if (label.length > 80 || /[\u0000-\u001f\u007f]/.test(label)) {
+    throw new SafeError("GMAIL_SYNC_SETTINGS_INVALID", 400);
+  }
+  const policy = options.attachmentPolicy ?? "all";
+  if (!new Set(["all", "pdf_docx"]).has(policy)) {
+    throw new SafeError("GMAIL_SYNC_SETTINGS_INVALID", 400);
+  }
+  const terms = [`has:attachment`, `newer_than:${days || 1}d`];
+  if (label) terms.push(`label:"${label.replace(/["\\]/g, "\\$&")}"`);
+  if (policy === "pdf_docx") terms.push("{filename:pdf filename:docx}");
+  const query = encodeURIComponent(terms.join(" "));
   let response: Response;
   try {
     response = await fetch(
