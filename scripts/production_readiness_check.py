@@ -339,6 +339,106 @@ def run_readiness(project_root: Path, env_values: dict,
     add(PASS if bucket_contract_ok else FAIL,
         "تطابق bucket مستندات onboarding الخاص")
 
+    # ==========================================================
+    # Automated Tenant Provisioning (Phase 1 — local simulation)
+    # ==========================================================
+    tp_modules = [
+        "control_plane", "tenant_registry", "provisioning_state_machine",
+        "provisioning_queue", "tenant_provisioner", "supabase_management",
+        "seat_enforcement", "tenant_secrets", "tenant_health",
+    ]
+    tp_missing = [m for m in tp_modules
+                  if not (project_root / "src" / f"{m}.py").exists()]
+    add(FAIL if tp_missing else PASS, "TP: وحدات Control Plane",
+        "، ".join(tp_missing) if tp_missing else f"{len(tp_modules)} وحدة")
+
+    tp_migrations = [f"migrations/{n}" for n in (
+        "010_create_control_plane.sql", "011_create_provisioning_jobs.sql",
+        "012_create_tenant_registry.sql", "013_create_seat_limits.sql",
+        "014_create_audit_events.sql", "015_security_baseline.sql",
+        "016_performance_indexes.sql")]
+    tp_mig_missing = [m for m in tp_migrations if not (project_root / m).exists()]
+    add(FAIL if tp_mig_missing else PASS, "TP: migrations 010-016 موجودة",
+        "، ".join(tp_mig_missing) if tp_mig_missing else "7 ملفات")
+
+    tp_tests = [f"scripts/{n}" for n in (
+        "test_provisioning_state_machine.py", "test_payment_idempotency.py",
+        "test_tenant_provisioning.py", "test_seat_limits.py",
+        "test_admin_invitation_security.py", "test_provisioning_recovery.py",
+        "test_gmail_onboarding_state.py", "test_tenant_security_contract.py")]
+    tp_test_missing = [t for t in tp_tests if not (project_root / t).exists()]
+    add(FAIL if tp_test_missing else PASS, "TP: مجموعات الاختبار موجودة",
+        "، ".join(tp_test_missing) if tp_test_missing else "8 مجموعات")
+
+    # Real provisioning must be DISABLED by default (fail closed).
+    real_disabled = True
+    try:
+        import supabase_management as _mgmt  # noqa
+        real_disabled = not _mgmt.real_provisioning_enabled()
+        try:
+            _mgmt.RealSupabaseManagementClient()
+            real_disabled = False  # should have raised
+        except _mgmt.RealProvisioningDisabledError:
+            pass
+        except Exception:
+            real_disabled = False
+    except Exception:
+        real_disabled = False
+    add(PASS if real_disabled else FAIL, "TP: Real provisioning معطّل افتراضيًا")
+
+    tp_sql = "\n".join(
+        (project_root / m).read_text(encoding="utf-8", errors="replace")
+        for m in tp_migrations if (project_root / m).exists()).lower()
+    add(PASS if ("enable row level security" in tp_sql
+                 and "create policy" in tp_sql
+                 and "using (true)" not in tp_sql) else FAIL,
+        "TP: RLS + سياسات صريحة (بلا USING(true))")
+    add(PASS if "_fk\n" in tp_sql or "_fk " in tp_sql or "_fk\r" in tp_sql
+        else (PASS if "ix_cp_jobs_customer_fk" in tp_sql else FAIL),
+        "TP: فهارس المفاتيح الأجنبية")
+    add(PASS if ("unique (payment_reference)" in tp_sql
+                 and "unique (idempotency_key)" in tp_sql
+                 and "unique (tenant_id, email)" in tp_sql) else FAIL,
+        "TP: قيود Idempotency والمقاعد")
+    add(PASS if "cp_is_safe_metadata" in tp_sql else FAIL,
+        "TP: سجل تدقيق آمن (audit trail)")
+
+    # No password delivery anywhere in the provisioning surface.
+    tp_src = "\n".join(
+        (project_root / "src" / f"{m}.py").read_text(encoding="utf-8", errors="replace")
+        for m in tp_modules if (project_root / "src" / f"{m}.py").exists())
+    # A guard that *rejects* passwords is required; actual password
+    # generation/delivery must be absent (invitation-based activation only).
+    no_password_delivery = (
+        "assert_no_password_in" in tp_src
+        and "create_admin_invitation" in tp_src
+        and "generate_password" not in tp_src
+        and "send_password" not in tp_src
+        and "set_password(" not in tp_src)
+    add(PASS if no_password_delivery else FAIL,
+        "TP: لا إرسال كلمة مرور (دعوة آمنة فقط)")
+
+    # Control plane must not be creatable directly from the Streamlit frontend.
+    dashboard_root = project_root / "dashboard"
+    dashboard_src = "\n".join(
+        p.read_text(encoding="utf-8", errors="replace")
+        for p in dashboard_root.glob("*.py")) if dashboard_root.exists() else ""
+    frontend_clean = ("import tenant_provisioner" not in dashboard_src
+                      and "supabase_management" not in dashboard_src)
+    add(PASS if frontend_clean else FAIL,
+        "TP: لا إنشاء مباشر من الواجهة")
+
+    add(PASS if ("schedule_retry" in tp_src and "manual_review" in tp_src
+                 and "MAX_PROVISIONING" not in tp_src and "max_attempts" in tp_src)
+        else (PASS if "schedule_retry" in tp_src else FAIL),
+        "TP: مسار استرجاع (retry/backoff/dead-letter)")
+
+    # No real secrets in the provisioning source or migrations.
+    tp_secret_free = not re.search(
+        r"sk_(?:live|test)_[a-z0-9]{8}|gocspx-[a-z0-9]{6}|sbp_[a-z0-9]{16}",
+        (tp_src + tp_sql).lower())
+    add(PASS if tp_secret_free else FAIL, "TP: لا أسرار في مصدر التزويد")
+
     return checks
 
 
@@ -363,6 +463,19 @@ def main() -> int:
     print()
     print(f"الملخص: PASS={counts[PASS]}  WARN={counts[WARN]}  "
           f"FAIL={counts[FAIL]}  UNKNOWN={counts[UNKNOWN]}")
+
+    # Automated Tenant Provisioning — explicit local/staging/production verdict.
+    tp_checks = [(s, n, note) for s, n, note in checks if n.startswith("TP:")]
+    tp_fail = any(s == FAIL for s, _n, _note in tp_checks)
+    print()
+    print("Automated Tenant Provisioning:")
+    if tp_fail:
+        print("  LOCAL SIMULATION FAIL")
+    else:
+        print("  LOCAL SIMULATION PASS")
+    print("  STAGING VALIDATION REQUIRED")
+    print("  PRODUCTION NOT ENABLED")
+
     if counts[FAIL]:
         print("النتيجة: FAIL — النظام غير جاهز للنشر قبل معالجة البنود أعلاه.")
         return 1

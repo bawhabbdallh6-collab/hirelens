@@ -31,3 +31,9 @@ uploads/
 *.docx
 
 venv_broken/
+
+# Automated tenant provisioning (local control-plane simulator)
+.runtime/*.sqlite
+.runtime/*.sqlite3
+.runtime/*.db
+tenant_provisioning*.sqlite*
